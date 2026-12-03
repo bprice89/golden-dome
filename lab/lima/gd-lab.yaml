@@ -1,0 +1,40 @@
+# Golden Dome lab VM. Apple Virtualization (vz), arm64 Ubuntu 24.04.
+vmType: vz
+arch: aarch64
+cpus: 8
+memory: 24GiB
+disk: 80GiB
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+
+vmOpts:
+  vz:
+    rosetta:
+      enabled: true
+      binfmt: true
+
+# Only the lab/ dir, read-only. The Makefile overrides location with the repo's absolute path.
+mounts:
+  - location: "~/golden-dome/lab"
+    mountPoint: /mnt/lab
+    writable: false
+
+# VM services bind 127.0.0.1; forward only to macOS loopback.
+portForwards:
+  - guestIPMustBeZero: false
+    guestIP: 127.0.0.1
+    hostIP: 127.0.0.1
+    guestPortRange: [1024, 65535]
+    hostPortRange: [1024, 65535]
+
+containerd:
+  system: false
+  user: false
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      exec /mnt/lab/provision/base.sh
