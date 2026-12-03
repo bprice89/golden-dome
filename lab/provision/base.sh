@@ -22,7 +22,9 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.
 apt-get update -y
 apt-get install -y \
   "docker-ce=${DOCKER_APT_VERSION}" "docker-ce-cli=${DOCKER_APT_VERSION}" \
-  containerd.io docker-buildx-plugin docker-compose-plugin
-apt-mark hold docker-ce docker-ce-cli
+  "containerd.io=${CONTAINERD_APT_VERSION}" \
+  "docker-buildx-plugin=${BUILDX_APT_VERSION}" \
+  "docker-compose-plugin=${COMPOSE_APT_VERSION}"
+apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
 systemctl enable --now docker auditd

@@ -1,4 +1,6 @@
-# Golden Dome lab VM. Apple Virtualization (vz), arm64 Ubuntu 24.04.
+# Golden Dome lab VM. Start only via `make vm-up`: it sets the mount path to the
+# repo's lab/ dir; the placeholder below does not exist, so direct use fails fast.
+# Apple Virtualization (vz), arm64 Ubuntu 24.04.
 vmType: vz
 arch: aarch64
 cpus: 8
@@ -6,8 +8,9 @@ memory: 24GiB
 disk: 80GiB
 
 images:
-  - location: "https://cloud-images.ubuntu.com/releases/noble/release/ubuntu-24.04-server-cloudimg-arm64.img"
+  - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img"
     arch: aarch64
+    digest: "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
 
 vmOpts:
   vz:
@@ -15,9 +18,9 @@ vmOpts:
       enabled: true
       binfmt: true
 
-# Only the lab/ dir, read-only. The Makefile overrides location with the repo's absolute path.
+# Only the lab/ dir, read-only. Placeholder location is overridden by the Makefile.
 mounts:
-  - location: "~/golden-dome/lab"
+  - location: "/nonexistent/set-by-make-vm-up"
     mountPoint: /mnt/lab
     writable: false
 
