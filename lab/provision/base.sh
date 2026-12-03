@@ -17,6 +17,13 @@ install -d -m 0755 /etc/apt/keyrings
 if [ ! -f /etc/apt/keyrings/docker.asc ]; then
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 fi
+# Fail on a swapped key: check the Docker release key fingerprint.
+DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+if ! gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep -q "^fpr:::::::::${DOCKER_KEY_FPR}:"; then
+  rm -f /etc/apt/keyrings/docker.asc
+  echo "Docker apt key fingerprint mismatch" >&2
+  exit 1
+fi
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
   > /etc/apt/sources.list.d/docker.list
 apt-get update -y
@@ -26,5 +33,15 @@ apt-get install -y \
   "docker-buildx-plugin=${BUILDX_APT_VERSION}" \
   "docker-compose-plugin=${COMPOSE_APT_VERSION}"
 apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# Published ports default to loopback. Restart docker only if the file changed.
+DAEMON_JSON='{
+  "ip": "127.0.0.1"
+}'
+if [ "$(cat /etc/docker/daemon.json 2>/dev/null)" != "$DAEMON_JSON" ]; then
+  install -d -m 0755 /etc/docker
+  printf '%s\n' "$DAEMON_JSON" > /etc/docker/daemon.json
+  systemctl restart docker
+fi
 
 systemctl enable --now docker auditd

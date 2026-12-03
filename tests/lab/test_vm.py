@@ -3,6 +3,13 @@ import subprocess
 
 from conftest import VM_NAME, docker, vm
 
+# Digest from versions.env (ALPINE_SHA256).
+ALPINE_SHA = next(
+    l.split("=", 1)[1].strip()
+    for l in open("lab/versions.env")
+    if l.startswith("ALPINE_SHA256=")
+)
+
 
 def test_vm_running():
     out = subprocess.run(
@@ -19,7 +26,7 @@ def test_vm_resources():
 
 
 def test_docker_works():
-    assert docker("run --rm hello-world").returncode == 0
+    assert docker(f"run --rm alpine@sha256:{ALPINE_SHA} true").returncode == 0
 
 
 def test_rosetta_amd64():

@@ -1,0 +1,71 @@
+# Golden Dome lab. Run inside the VM: docker compose -p gdlab --env-file /mnt/lab/versions.env -f lab/compose/lab.yml up -d --build
+# All networks are internal: no egress, no published ports.
+name: gdlab
+
+networks:
+  attacker:
+    name: gd-attacker
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: gd-attacker }
+  dmz:
+    name: gd-dmz
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: gd-dmz }
+  internal:
+    name: gd-internal
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: gd-internal }
+
+services:
+  kali:
+    build: ./kali
+    container_name: gd-kali
+    hostname: gd-kali
+    networks: [attacker, dmz]
+  dvwa:
+    build: ./dvwa
+    container_name: gd-dvwa
+    hostname: gd-dvwa
+    networks: [dmz, internal]
+    depends_on: [dvwa-db]
+    environment:
+      DB_SERVER: gd-dvwa-db
+      DB_USER: dvwa
+      DB_PASSWORD: dvwa
+      DB_DATABASE: dvwa
+      DEFAULT_SECURITY_LEVEL: low
+  dvwa-db:
+    image: ${MARIADB_IMAGE}
+    container_name: gd-dvwa-db
+    networks: [dmz]
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: dvwa
+      MARIADB_USER: dvwa
+      MARIADB_PASSWORD: dvwa
+  juice:
+    image: ${JUICE_IMAGE}
+    container_name: gd-juice
+    networks: [dmz]
+  cve:
+    image: ${CVE_IMAGE}
+    platform: linux/amd64
+    container_name: gd-cve
+    networks: [dmz]
+  ssh-box:
+    build: ./ssh-box
+    container_name: gd-ssh
+    hostname: gd-ssh
+    networks: [internal]
+  redis:
+    image: ${REDIS_IMAGE}
+    container_name: gd-redis
+    # No auth, reachable from any internal peer: weak by design.
+    command: ["redis-server", "--protected-mode", "no"]
+    networks: [internal]
+  postgres:
+    image: ${POSTGRES_IMAGE}
+    container_name: gd-postgres
+    environment:
+      POSTGRES_PASSWORD: postgres
+    networks: [internal]
