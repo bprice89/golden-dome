@@ -17,11 +17,13 @@ install -d -m 0755 /etc/apt/keyrings
 if [ ! -f /etc/apt/keyrings/docker.asc ]; then
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 fi
-# Fail on a swapped key: check the Docker release key fingerprint.
+# Fail on a swapped key: the keyring must hold exactly the Docker release key.
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
-if ! gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep -q "^fpr:::::::::${DOCKER_KEY_FPR}:"; then
+PRIMARY_FPRS="$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc \
+  | awk -F: '$1=="pub"{p=1} $1=="fpr"&&p{print $10; p=0}')"
+if [ "$PRIMARY_FPRS" != "$DOCKER_KEY_FPR" ]; then
   rm -f /etc/apt/keyrings/docker.asc
-  echo "Docker apt key fingerprint mismatch" >&2
+  echo "Docker apt key mismatch or extra keys: ${PRIMARY_FPRS}" >&2
   exit 1
 fi
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \

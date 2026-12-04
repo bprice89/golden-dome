@@ -21,12 +21,12 @@ services:
     build: ./kali
     container_name: gd-kali
     hostname: gd-kali
-    networks: [attacker, dmz]
+    networks: [attacker]
   dvwa:
     build: ./dvwa
     container_name: gd-dvwa
     hostname: gd-dvwa
-    networks: [dmz, internal]
+    networks: [attacker, dmz, internal]
     depends_on: [dvwa-db]
     environment:
       DB_SERVER: gd-dvwa-db
@@ -46,12 +46,12 @@ services:
   juice:
     image: ${JUICE_IMAGE}
     container_name: gd-juice
-    networks: [dmz]
+    networks: [attacker, dmz]
   cve:
     image: ${CVE_IMAGE}
     platform: linux/amd64
     container_name: gd-cve
-    networks: [dmz]
+    networks: [attacker, dmz]
   ssh-box:
     build: ./ssh-box
     container_name: gd-ssh

@@ -30,6 +30,51 @@ def _running_lab_containers() -> list:
     return out.stdout.split()
 
 
+EXPECTED = {
+    "gd-kali": {"gd-attacker"},
+    "gd-dvwa": {"gd-attacker", "gd-dmz", "gd-internal"},
+    "gd-juice": {"gd-attacker", "gd-dmz"},
+    "gd-cve": {"gd-attacker", "gd-dmz"},
+    "gd-dvwa-db": {"gd-dmz"},
+    "gd-ssh": {"gd-internal"},
+    "gd-redis": {"gd-internal"},
+    "gd-postgres": {"gd-internal"},
+}
+
+
+def _nets(c: str) -> dict:
+    """Network name -> IP for a container."""
+    info = json.loads(docker(f"inspect {c}").stdout)[0]
+    return {n: v["IPAddress"] for n, v in info["NetworkSettings"]["Networks"].items()}
+
+
+def _probe(c: str, ip: str, port: int):
+    # nc from the VM inside the container's netns; exit 1 = refused/unreachable/timeout.
+    return vm(f"sudo nsenter -t {_pid(c)} -n nc -z -w 3 {ip} {port}", check=False)
+
+
+def test_network_membership():
+    for c, nets in EXPECTED.items():
+        assert set(_nets(c)) == nets, c
+    both = [c for c, n in EXPECTED.items() if "gd-internal" in n and n - {"gd-internal"}]
+    assert both == ["gd-dvwa"]
+
+
+def test_dmz_and_attacker_hosts_cannot_reach_internal_or_db():
+    internal = [(_nets(c)["gd-internal"], p) for c, p in
+                (("gd-redis", 6379), ("gd-ssh", 22), ("gd-postgres", 5432))]
+    for c in ("gd-kali", "gd-juice", "gd-cve", "gd-dvwa-db"):
+        for ip, port in internal:
+            r = _probe(c, ip, port)
+            assert r.returncode == 1, f"{c} -> {ip}:{port} rc={r.returncode} {r.stderr}"
+    db_ip = _nets("gd-dvwa-db")["gd-dmz"]
+    r = _probe("gd-kali", db_ip, 3306)
+    assert r.returncode == 1, f"kali reached dvwa-db rc={r.returncode}"
+    # Control: dvwa really can reach the db and internal IPs, so rc 1 above means blocked.
+    assert _probe("gd-dvwa", db_ip, 3306).returncode == 0
+    assert _probe("gd-dvwa", internal[0][0], 6379).returncode == 0
+
+
 def test_networks_internal():
     for n in NETS:
         info = json.loads(docker(f"network inspect {n}").stdout)[0]
@@ -45,7 +90,7 @@ def test_no_egress_from_any_lab_container():
     # Probe from each container's netns with the VM's tools, so the result
     # does not depend on what is installed in the image.
     names = _running_lab_containers()
-    assert "gd-kali" in names and "gd-dvwa" in names and "gd-juice" in names
+    assert set(names) == set(EXPECTED), names
     for c in names:
         pid = _pid(c)
         assert pid.isdigit() and pid != "0", c
@@ -68,10 +113,12 @@ def test_attacker_reaches_dmz():
 
 
 def test_attacker_cannot_reach_internal():
+    # Use IPs: a DNS failure must not count as "unreachable".
     for host, port in (("gd-redis", 6379), ("gd-ssh", 22), ("gd-postgres", 5432)):
-        r = dexec_fail_ok(f"exec gd-kali timeout 6 nc -z -w 3 {host} {port}")
-        # nc -z exits 1 on refused/timeout; 126/127 would mean the tool is missing.
-        assert r.returncode in (1, 124), f"kali vs {host}:{port}: rc={r.returncode} {r.stderr}"
+        ip = _nets(host)["gd-internal"]
+        r = dexec_fail_ok(f"exec gd-kali timeout 6 nc -z -w 3 {ip} {port}")
+        # nc -z exits 1 on refused/timeout/unreachable; 126/127 would mean no tool.
+        assert r.returncode == 1, f"kali vs {host} {ip}:{port}: rc={r.returncode} {r.stderr}"
 
 
 def test_images_allowlisted_and_pinned():

@@ -30,7 +30,7 @@ def test_docker_works():
 
 
 def test_rosetta_amd64():
-    out = docker("run --rm --platform linux/amd64 alpine:3.20 uname -m")
+    out = docker(f"run --rm --platform linux/amd64 alpine@sha256:{ALPINE_SHA} uname -m")
     assert out.stdout.strip() == "x86_64"
 
 
