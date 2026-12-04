@@ -58,7 +58,7 @@ Polling (not websockets/SSE) for v0; switching to SSE later is contained in the 
   - **time to detect** = step start (from steps.jsonl) → first matching Wazuh doc;
   - **time to triage** = step start → first `ok` triage step on the case containing that alert (blank until it exists).
   Scoreboard shows steps caught / total and the median of each timing. If no run exists, the strip says so.
-- **Lab access is locked down:** the UI must not hold root over the lab VM. A wrapper installed in the VM (`/usr/local/bin/gd-lab-inspect`) runs only `docker ps -a --format …` and `docker network inspect <lab network> --format …`; a sudoers rule lets the VM user run only that wrapper. The UI calls `limactl shell gd-lab -- sudo /usr/local/bin/gd-lab-inspect <ps|net NAME>`. A lab test proves any other subcommand or argument is refused.
+- **Lab access is locked down:** the UI must not hold root over the lab VM. A wrapper installed in the VM (`/usr/local/bin/gd-lab-inspect`) runs only `docker ps -a --format …` and `docker network inspect <lab network> --format …`. The Lima default user has unrestricted sudo, so the UI does not use it: a dedicated VM user `gd-inspect` (no docker group, no shell access) may `sudo` only that wrapper, and the UI reaches it over Lima's local SSH port with a key whose `authorized_keys` entry is `restrict,command="…gd-lab-inspect $SSH_ORIGINAL_COMMAND"`. A lab test proves other subcommands, arguments, and shell commands are refused.
 
 ## 7. Builder's design (my calls; owner can override)
 
