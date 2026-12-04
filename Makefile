@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
+.PHONY: mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -52,3 +52,7 @@ restart:
 # Runs the S1 attack chain from gd-kali; writes runs/S1/<ts>/steps.jsonl.
 s1:
 	bash scenarios/S1/run.sh
+
+# Throwaway read-only dashboard spike at http://127.0.0.1:8900 (needs VM + Wazuh up).
+mission:
+	uv run python mission/backend.py
