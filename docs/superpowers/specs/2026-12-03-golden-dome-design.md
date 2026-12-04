@@ -228,6 +228,7 @@ Two layers (my call):
 - Wazuh indexer credentials are read-only; executor requests signed with a
   key the agents never see (only the approval path signs).
 - Secrets in a local `.env` (gitignored).
+- Scope note: only lab targets and the attacker are air-gapped; the Wazuh manager keeps internet egress (vuln-detection feeds) via `gd-wazuh`.
 - Every tool call and action logged to the hash-chained `audit_log`.
 
 ## 12. Adapting to a cloud-native Kubernetes company (analysis only)

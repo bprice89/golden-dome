@@ -62,7 +62,7 @@ def test_no_wildcard_listeners_host():
     out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
                          capture_output=True, text=True).stdout
     names = [ln.split()[-2] for ln in out.splitlines()[1:]]  # NAME col, before "(LISTEN)"
-    for port in (8443, 9200, 55000):
+    for port in (1514, 1515, 8443, 9200, 55000):
         bound = [n for n in names if n.endswith(f":{port}")]
         assert bound, f"nothing listening on {port}"
         assert all(n == f"127.0.0.1:{port}" for n in bound), bound
@@ -75,28 +75,18 @@ def test_no_lab_container_on_wazuh_network():
 
 
 def test_manager_does_not_route():
-    kali = _pid("gd-kali")
-    mgr_ip = _nets(MANAGER)["gd-attacker"]
-    subnet = json.loads(docker("network inspect gd-internal").stdout)[0]["IPAM"]["Config"][0]["Subnet"]
-    redis_ip = _nets("gd-redis")["gd-internal"]
-    ns = f"sudo nsenter -t {kali} -n"
-    # The manager itself must not forward, independent of Docker's iptables.
+    # Manager is on internal + wazuh only: not reachable from attacker/dmz, and it must not forward.
+    assert set(_nets(MANAGER)) == {"gd-wazuh", "gd-internal"}
     mns = f"sudo nsenter -t {_pid(MANAGER)} -n"
     assert vm(f"{mns} cat /proc/sys/net/ipv4/ip_forward").stdout.strip() == "0"
     assert vm(f"{mns} cat /proc/sys/net/ipv6/conf/all/forwarding").stdout.strip() == "0"
-    vm(f"{ns} ip route add {subnet} via {mgr_ip}")
-    try:
-        route = vm(f"{ns} ip route get {redis_ip}").stdout
-        assert f"via {mgr_ip}" in route, route  # positive control: route installed
-        r = _probe("gd-kali", redis_ip, 6379)
+    mgr_ip = _nets(MANAGER)["gd-internal"]
+    for c in ("gd-kali", "gd-juice", "gd-cve", "gd-dvwa-db"):
+        r = _probe(c, mgr_ip, 55000)
         # nc -z exit 1 = connect failed; 126/127 would mean the probe did not run.
-        assert r.returncode == 1, f"rc={r.returncode} {r.stderr}"
-        # Control: kali does reach the manager itself, so rc 1 above is the forward being blocked.
-        assert _probe("gd-kali", mgr_ip, 55000).returncode == 0
-        # Control: dvwa (legitimately on gd-internal) does reach redis.
-        assert _probe("gd-dvwa", redis_ip, 6379).returncode == 0
-    finally:
-        vm(f"{ns} ip route del {subnet} via {mgr_ip}", check=False)
+        assert r.returncode == 1, f"{c} reached manager rc={r.returncode} {r.stderr}"
+    # Control: a legitimate gd-internal host does reach the manager, so rc 1 above is isolation.
+    assert _probe("gd-ssh", mgr_ip, 55000).returncode == 0
 
 
 @pytest.mark.parametrize("user,pw", [

@@ -7,8 +7,6 @@ networks:
   # Lab containers must never join it.
   wazuh:
     name: gd-wazuh
-  gd-attacker: { external: true }
-  gd-dmz: { external: true }
   gd-internal: { external: true }
 
 services:
@@ -17,8 +15,8 @@ services:
     container_name: gd-wazuh-manager
     hostname: wazuh.manager
     restart: always
-    # Multi-homed so lab agents enroll over gd-internal; it must not forward between them.
-    networks: [wazuh, gd-attacker, gd-dmz, gd-internal]
+    # gd-internal for gd-ssh's agent, gd-wazuh for published ports. Not on attacker/dmz; no forwarding.
+    networks: [wazuh, gd-internal]
     sysctls:
       net.ipv4.ip_forward: 0
       net.ipv6.conf.all.forwarding: 0

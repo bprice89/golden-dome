@@ -19,6 +19,10 @@ Requires macOS on Apple Silicon, `lima` (version in `lab/versions.env`) and `uv`
 Only `lab/` is mounted into the VM, read-only. Runtime state lives in `/opt/gd` inside the VM.
 Copy `.env.example` to `.env` for secrets (gitignored).
 
+Network scope: the lab targets and the attacker are air-gapped (`internal: true` networks). The Wazuh
+manager is not: it sits on `gd-wazuh` (plus `gd-internal` for the SSH box agent) and has internet egress
+for vulnerability-detection feeds. The SIEM is not air-gapped.
+
 Wazuh dashboard: `https://127.0.0.1:8443` (self-signed cert; credentials in `.env`).
 `make s1` drives attack scenario S1 (DVWA command injection -> internal foothold)
 from `gd-kali` and records a run under `runs/S1/<UTC timestamp>/` (gitignored).

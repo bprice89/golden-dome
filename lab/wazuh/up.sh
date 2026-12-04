@@ -6,7 +6,7 @@ set -euo pipefail
 D=/opt/gd/wazuh
 COMPOSE="docker compose -p gdwazuh --env-file /mnt/lab/versions.env --env-file $D/.env -f /mnt/lab/wazuh/docker-compose.yml"
 
-for n in gd-attacker gd-dmz gd-internal; do
+for n in gd-internal; do
   docker network inspect "$n" >/dev/null 2>&1 || { echo "lab is not up (no $n network): run 'make lab-up' first" >&2; exit 1; }
 done
 
