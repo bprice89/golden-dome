@@ -3,27 +3,24 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 import pytest
-import yaml
+
+from gd.config import load_settings
+from gd.connectors.wazuh import WazuhConnector
+from gd.scenarios import s1
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_isolation import _nets
 from wazuh_client import indexer_search
 
 ROOT = Path(__file__).resolve().parents[2]
-SCENARIO = ROOT / "scenarios" / "S1"
-RUN_SCRIPT = SCENARIO / "run.sh"
-EXPECTED = SCENARIO / "expected.yaml"
-RUNS_DIR = ROOT / "runs" / "S1"
-INDEX = {"alerts": "wazuh-alerts-*", "archives": "wazuh-archives-*"}
-
-
-def _load_expected() -> dict:
-    return yaml.safe_load(EXPECTED.read_text())
+RUN_SCRIPT = ROOT / "scenarios" / "S1" / "run.sh"
+EXPECTED, RUNS_DIR, INDEX = s1.EXPECTED, s1.RUNS_DIR, s1.INDEX  # one source of truth with mission control
+_load_expected = s1.load_expected
 
 
 def test_expected_yaml_structure():
@@ -42,44 +39,10 @@ def test_expected_yaml_structure():
     assert os.access(RUN_SCRIPT, os.X_OK), "scenarios/S1/run.sh not executable"
 
 
-def _sub(value, marker: str, dvwa_ip: str):
-    """Replace {marker} / {dvwa_ip} placeholders in a string value."""
-    if isinstance(value, str):
-        return value.replace("{marker}", marker).replace("{dvwa_ip}", dvwa_ip)
-    return value
-
-
-def _build_query(item: dict, marker: str, dvwa_ip: str) -> dict:
-    must = []
-    must.append({"match_phrase": {"agent.name": item.get("agent_name", "gd-lab-vm")}})
-    if item.get("location_contains"):
-        # `location` is a keyword field (no analyzer), so "contains" needs a wildcard,
-        # not match_phrase (which would require an exact full-path match).
-        must.append({"wildcard": {"location": f"*{item['location_contains']}*"}})
-    text_contains = item.get("text_contains")
-    if text_contains:
-        # A list means ALL must match (AND) -- e.g. initial_access needs both the
-        # rule name AND the marker, not the marker alone against any Falco doc.
-        texts = text_contains if isinstance(text_contains, list) else [text_contains]
-        for text in texts:
-            must.append({"match_phrase": {"full_log": _sub(text, marker, dvwa_ip)}})
-    for field, value in item.get("field_equals", {}).items():
-        must.append({"term": {field: _sub(value, marker, dvwa_ip)}})
-    return {"bool": {"filter": must}}
-
-
 def _latest_run() -> Path:
-    runs = sorted(RUNS_DIR.glob("*/steps.jsonl"))
-    assert runs, f"no runs found under {RUNS_DIR}; did run.sh run?"
-    return runs[-1]
-
-
-def _parse_ts(ts: str) -> datetime:
-    return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
-
-
-def _fmt_ts(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+    run = s1.latest_run(RUNS_DIR)
+    assert run, f"no runs found under {RUNS_DIR}; did run.sh run?"
+    return run / "steps.jsonl"
 
 
 @pytest.mark.slow
@@ -111,24 +74,10 @@ def test_s1_all_steps_detected():
 
     missed = []
     for i, step in enumerate(steps):
-        name, start, end, marker = step["name"], step["start"], step["end"], step["marker"]
-        expect = spec[name]["expect_any"]
-
-        # Window is [start, end+120s], capped at the next step's start so a later
-        # step's own traffic/exec can never satisfy an earlier step's detection.
-        # Both bounds are query-level @timestamp filters, not just a poll timeout.
-        upper = _parse_ts(end) + timedelta(seconds=120)
-        if i + 1 < len(steps):
-            upper = min(upper, _parse_ts(steps[i + 1]["start"]))
-        upper_str = _fmt_ts(upper)
-
-        queries = []
-        for item in expect:
-            query = _build_query(item, marker, dvwa_ip)
-            query["bool"]["filter"].append(
-                {"range": {"@timestamp": {"gte": start, "lte": upper_str}}}
-            )
-            queries.append((INDEX[item["index"]], query))
+        name = step["name"]
+        # Window [start, min(end+120s, next start)] as query-level @timestamp filters (see gd.scenarios.s1).
+        upper = s1.step_window(steps, i)[1]
+        queries = s1.step_queries(steps, i, spec[name]["expect_any"], dvwa_ip)
 
         remaining = max(15, min(90, (upper - datetime.now(timezone.utc)).total_seconds() + 60))
         found = False
@@ -147,3 +96,9 @@ def test_s1_all_steps_detected():
             missed.append(name)
 
     assert not missed, f"steps not detected: {missed}"
+
+    # Same scoring mission control uses, on real docs, through the read-only gd_reader account.
+    st = load_settings()
+    reader = WazuhConnector(st.indexer_url, st.indexer_user, st.indexer_password)
+    scores = s1.score(steps, _load_expected(), reader.search, dvwa_ip)
+    assert all(r.detected and r.doc_id and r.ttd_s is not None and r.ttd_s >= 0 for r in scores), scores

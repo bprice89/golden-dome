@@ -1,0 +1,105 @@
+"""Score an S1 run: each step's expected detections, matched with that run's own markers and time windows."""
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+import yaml
+
+from gd.config import ROOT
+
+RUNS_DIR = ROOT / "runs" / "S1"
+EXPECTED = ROOT / "scenarios" / "S1" / "expected.yaml"
+INDEX = {"alerts": "wazuh-alerts-*", "archives": "wazuh-archives-*"}
+Search = Callable[[str, dict], list[dict]]  # (index, query) -> docs, oldest first, each with "_id"
+
+
+@dataclass
+class StepScore:
+    name: str
+    technique: str
+    host: str
+    start: datetime
+    detected: bool
+    first_seen: datetime | None
+    ttd_s: float | None
+    doc_id: str | None  # matched Wazuh doc, so callers can find the alert it became
+
+
+def parse_ts(ts: str) -> datetime:
+    """Any ISO 8601 form the indexer or run.sh emits (Z or offset, with or without a fraction) -> aware UTC."""
+    t = datetime.fromisoformat(ts)
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def fmt_ts(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def load_expected(path: Path = EXPECTED) -> dict:
+    return yaml.safe_load(path.read_text())
+
+
+def latest_run(runs_dir: Path = RUNS_DIR) -> Path | None:
+    runs = sorted(p.parent for p in runs_dir.glob("*/steps.jsonl"))
+    return runs[-1] if runs else None
+
+
+def load_steps(run: Path) -> list[dict]:
+    return [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines() if line.strip()]
+
+
+def _sub(value, marker: str, dvwa_ip: str):
+    if isinstance(value, str):
+        return value.replace("{marker}", marker).replace("{dvwa_ip}", dvwa_ip)
+    return value
+
+
+def build_query(item: dict, marker: str, dvwa_ip: str) -> dict:
+    must = [{"match_phrase": {"agent.name": item.get("agent_name", "gd-lab-vm")}}]
+    if item.get("location_contains"):
+        # `location` is a keyword field, so "contains" needs a wildcard, not match_phrase.
+        must.append({"wildcard": {"location": f"*{item['location_contains']}*"}})
+    texts = item.get("text_contains")
+    if texts:
+        # A list means ALL must match, e.g. the rule name AND the step's marker.
+        for text in texts if isinstance(texts, list) else [texts]:
+            must.append({"match_phrase": {"full_log": _sub(text, marker, dvwa_ip)}})
+    for field, value in item.get("field_equals", {}).items():
+        must.append({"term": {field: _sub(value, marker, dvwa_ip)}})
+    return {"bool": {"filter": must}}
+
+
+def step_window(steps: list[dict], i: int) -> tuple[datetime, datetime]:
+    """[start, min(end+120s, next step's start)]: a later step's traffic can't satisfy an earlier step."""
+    upper = parse_ts(steps[i]["end"]) + timedelta(seconds=120)
+    if i + 1 < len(steps):
+        upper = min(upper, parse_ts(steps[i + 1]["start"]))
+    return parse_ts(steps[i]["start"]), upper
+
+
+def step_queries(steps: list[dict], i: int, item_list: list[dict], dvwa_ip: str) -> list[tuple[str, dict]]:
+    lo, hi = step_window(steps, i)
+    out = []
+    for item in item_list:
+        q = build_query(item, steps[i]["marker"], dvwa_ip)
+        q["bool"]["filter"].append({"range": {"@timestamp": {"gte": fmt_ts(lo), "lte": fmt_ts(hi)}}})
+        out.append((INDEX[item["index"]], q))
+    return out
+
+
+def score(steps: list[dict], expected: dict, search: Search, dvwa_ip: str) -> list[StepScore]:
+    spec = {s["name"]: s for s in expected["steps"]}
+    if {s["name"] for s in steps} != set(spec):
+        raise ValueError(f"run steps {sorted(s['name'] for s in steps)} != expected {sorted(spec)}")
+    out = []
+    for i, st in enumerate(steps):
+        e = spec[st["name"]]
+        hits = [d for idx, q in step_queries(steps, i, e["expect_any"], dvwa_ip) for d in search(idx, q)[:1]]
+        first = min(hits, key=lambda d: parse_ts(d["@timestamp"]), default=None)
+        start = parse_ts(st["start"])
+        seen = parse_ts(first["@timestamp"]) if first else None
+        out.append(StepScore(st["name"], e["technique"], e["host"], start, first is not None, seen,
+                             (seen - start).total_seconds() if seen else None, first["_id"] if first else None))
+    return out

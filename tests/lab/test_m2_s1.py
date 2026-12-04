@@ -15,7 +15,8 @@ from gd.orchestrator import default_handlers, run_poller, run_worker
 from gd.store import audit
 from gd.store.db import connect, ensure_database, migrate
 from test_isolation import _nets
-from test_s1 import EXPECTED, INDEX, ROOT, RUN_SCRIPT, _build_query, _latest_run
+from gd.scenarios.s1 import build_query as _build_query
+from test_s1 import EXPECTED, INDEX, ROOT, RUN_SCRIPT, _latest_run
 
 import yaml
 
