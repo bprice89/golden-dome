@@ -32,6 +32,16 @@ limactl shell gd-lab -- cat /proc/uptime
 
 If Falco was started less than ~2 minutes ago, wait before attacking.
 
+**Fix round 1 hardening:** the uptime gate alone can be fooled — if Falco has
+never been active this boot, `ActiveEnterTimestampMonotonic` reads `0`, and
+`uptime - 0` looks "fully warm" instantly. `run.sh` now also requires
+`systemctl is-active falco == active`, exits 1 (rather than attacking anyway)
+if the gate times out, and adds a **positive canary**: it fires a throwaway
+`docker exec gd-dvwa echo falcocanary <marker>` and confirms that exact text
+shows up in Falco's own raw `/var/log/falco/events.json` (bounded retries)
+before running any real attack step. This proves the sensor is actually
+emitting, not just systemd-reported as active.
+
 ## DVWA bring-up (idempotent, run.sh does this automatically)
 
 1. `GET /login.php`, scrape `user_token`, `POST username=admin&password=password&Login=Login&user_token=<t>`.
@@ -75,13 +85,20 @@ rule changes were needed — `100104` (`Falco: $(rule) ($(priority))` for
 
 ## Step 2 — discovery (T1046): port scan of gd-internal
 
-Payload: `127.0.0.1 ; nc -z -w1 gd-redis 6379 ; nc -z -w1 gd-ssh 22 ; nc -z -w1 gd-postgres 5432`
+Payload: `127.0.0.1 ; nc -z -w1 gd-redis 6379 && echo probe <MARKER> 6379 ; nc -z -w1 gd-ssh 22 && echo probe <MARKER> 22 ; nc -z -w1 gd-postgres 5432 && echo probe <MARKER> 5432`
 
 `gd-dvwa` sits on `gd-attacker`, `gd-dmz` and `gd-internal` (the only host that
 does), so it can reach all three. `nmap` isn't installed anywhere but `gd-kali`,
 and `gd-kali` itself isn't on `gd-internal`, so the probe has to run from
 `gd-dvwa`'s own shell (via the injection) using `netcat-openbsd` (already in the
 DVWA image per Task 2).
+
+**Fix round 1 — `nc -z` proves nothing on its own.** `nc -z` prints no output
+whether it connects or not, so the original "did the HTTP call return the ping
+block" assertion didn't actually prove any probe succeeded. Each probe is now
+`&&`-chained with `echo probe <marker> <port>`, so the echo (and the marker)
+only appears in the response if that specific `nc -z` actually connected;
+`run.sh` asserts all three.
 
 **What to look for:** Discover > `wazuh-archives-*`, filter `location: *zeek*`,
 look for `conn.log` entries with `id_resp_p: 6379`, `22` or `5432` and
@@ -114,6 +131,13 @@ with `a0="tee" a1="/tmp/cred.<marker>"`, in plain text, no hex-encoding, so the
 marker is directly matchable. This is still the VM-level auditd detecting the
 actual command that ran — not a weaker match — the hex-encoding is purely a
 cosmetic/indexing side effect of the outer shell wrapper.
+
+**Fix round 1 — proving the file was actually written.** The response-body
+check (`db_password` appears, from `cat`'s own stdout) proves `cat` ran and
+read the file, but not that `tee`'s write succeeded. `run.sh` now also runs
+`docker exec gd-dvwa test -s /tmp/cred.<marker>` directly (not through the HTTP
+response) after the step, failing the whole run if the marker file isn't there.
+Same check is done for `persistence`'s file on gd-ssh.
 
 ## Step 4 — lateral_movement (T1021.004): sshpass into gd-ssh as labuser
 
@@ -165,6 +189,54 @@ rigor (fresh marker, post-trigger time window) as `credential_access`.
 `data.audit.exe: /usr/bin/tee` with `/home/labuser/crontab.<MARKER>` in the
 execve args.
 
+## Fix round 1 — closing the vacuous-pass gap
+
+The first version of `test_s1.py` only filtered on `@timestamp >= start`, with
+no upper bound, and some matchers (discovery, lateral_movement, persistence,
+collection_redis) had no source-IP or marker pin. That meant a *later* step's
+own real traffic could satisfy an *earlier* step's query — e.g. discovery's
+port-22 probe query (no upper bound) was also satisfied by lateral_movement's
+or persistence's real ssh connection a few seconds later, and discovery's
+port-6379 probe query by collection_redis's real redis connection. The test
+could pass even if an earlier step's detection never actually fired.
+
+Fixed by capping every step's window at `min(end+120s, next_step.start)`,
+enforced as an actual `@timestamp` `lte` filter on the query (not just a poll
+timeout), plus pinning `data.id_orig_h` / the sshd source IP to gd-dvwa's
+`gd-internal` address in `expected.yaml` for defense in depth.
+
+**This surfaced a second, real bug:** the Wazuh pipeline (Zeek log
+rotation/harvest, filebeat, auditd -> ossec -> filebeat) indexes events several
+seconds *after* they actually happen — observed ~6-10s for Zeek conn.log, ~1-4s
+for auditd. With steps running back-to-back (next step starting within ~0.2s
+of the previous one ending), the tight `next_step.start` cap could arrive
+*before* the current step's own event had even been indexed, producing a false
+"missed" that had nothing to do with detection — just pipeline lag racing the
+next step's start. Fixed by adding a `settle()` (15s sleep) between steps in
+`run.sh`, giving the pipeline enough headroom to index each step's own events
+before the next step's (now much later) start caps the window. 15s was chosen
+with margin over the worst observed lag (~10s for Zeek).
+
+### Non-vacuity proof
+
+`run.sh` supports `S1_SKIP_ATTACK=1`, which records each step's start/end
+window (and runs the Falco warm-up/canary) but skips the actual attack calls —
+an explicitly idle window. `test_s1.py` supports `S1_STEPS_FILE=<path>` to
+point the detection check at an already-recorded `steps.jsonl` instead of
+running `run.sh` itself. Used together, this proves the detection check cannot
+pass vacuously:
+
+```
+S1_SKIP_ATTACK=1 bash scenarios/S1/run.sh                 # records an idle run
+S1_STEPS_FILE=runs/S1/<that-run>/steps.jsonl \
+  uv run pytest tests/lab/test_s1.py::test_s1_all_steps_detected -v
+# -> FAILS: steps not detected: ['initial_access', 'discovery', 'credential_access',
+#           'lateral_movement', 'collection_redis', 'persistence']
+```
+
+See `task-6-report.md` for the full transcript, and the GREEN re-run that
+follows it with a normal (non-skip) run.
+
 ## Running it
 
 ```
@@ -185,7 +257,16 @@ structural check (schema + run.sh present/executable); it runs as part of
   the same wildcard-based contains check, not `match_phrase`, for any
   `location`/`agent.name`-style keyword field.
 - `text_contains` is matched with `match_phrase` against `full_log` (an analyzed
-  text field), with `{marker}` substituted from the step's recorded marker.
+  text field), with `{marker}` / `{dvwa_ip}` substituted from the step's
+  recorded marker / gd-dvwa's `gd-internal` IP (looked up at test time). It may
+  be a list, meaning all entries must match (AND) — see `initial_access`.
+- Every step's window must be capped at the next step's start (or `end+120s`
+  for the last step), enforced as a query-level `@timestamp` range, not just a
+  client-side poll timeout — otherwise a later step's own traffic can satisfy
+  an earlier step's query. But cap it generously enough to clear the Wazuh
+  pipeline's indexing lag (~10s observed for Zeek), or pad the gap between
+  steps (`run.sh`'s `settle()`) — too tight a cap produces false misses that
+  are purely about indexing lag, not detection.
 - Not every step can carry a fresh marker into its *own* top-level shell
   invocation (see the EXECVE hex-encoding note above) — when that's the case,
   push the marker into a **child process's own argv** instead, keeping it

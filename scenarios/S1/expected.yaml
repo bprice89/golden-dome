@@ -1,15 +1,24 @@
 # S1 scenario expected detections. Schema reused by M6's replay harness.
 #
 # step.expect_any: at least one item must match a Wazuh doc within the step's
-# recorded [start, end+120s] window for the step to count as detected.
+# own window. The window is [start, min(end+120s, next_step.start)] — capped at
+# the next step's start so a later step's own traffic/exec can never satisfy an
+# earlier step (both bounds are enforced as @timestamp range filters on the
+# query itself, not just as a polling timeout). The last step has no cap beyond
+# end+120s.
 #
 # item fields (all optional except index):
-#   index:            "alerts" (wazuh-alerts-*) or "archives" (wazuh-archives-*)
-#   agent_name:       Wazuh agent.name to filter on (default: gd-lab-vm)
+#   index:             "alerts" (wazuh-alerts-*) or "archives" (wazuh-archives-*)
+#   agent_name:        Wazuh agent.name to filter on (default: gd-lab-vm)
 #   location_contains: substring match against the doc's `location` field
-#   text_contains:    substring match against the doc's `full_log` field.
-#                     "{marker}" is replaced with the step's marker from steps.jsonl.
-#   field_equals:     {dotted.field: value} exact-term match (e.g. a Zeek port)
+#   text_contains:     substring match against the doc's `full_log` field (text
+#                      field; analyzed). A string, or a list of strings that
+#                      must ALL match (AND). "{marker}" / "{dvwa_ip}" are
+#                      substituted from the step's recorded marker / gd-dvwa's
+#                      gd-internal IP (computed at test time).
+#   field_equals:      {dotted.field: value} exact-term match (keyword fields,
+#                      e.g. a Zeek port or source IP). A string value may also
+#                      contain "{dvwa_ip}".
 id: S1
 steps:
   - name: initial_access
@@ -20,26 +29,31 @@ steps:
       # built-in "Run shell untrusted" rule (parent=apache2, untrusted parent spawning
       # a shell) fires on this, tagged T1059.004. The custom gd_shell_in_container rule
       # does NOT fire here (see runbook: Falco container-scope attribution gap for
-      # apache-forked children) so this step intentionally uses the built-in rule instead.
+      # apache-forked children, deferred to M2+) so this step intentionally uses the
+      # built-in rule instead. Both the rule name AND the marker must match (not the
+      # marker alone), so this can't be satisfied by an unrelated Falco/shell event.
       - index: alerts
         location_contains: falco
-        text_contains: "{marker}"
+        text_contains: ["Run shell untrusted", "{marker}"]
 
   - name: discovery
     technique: T1046
     host: gd-dvwa
     expect_any:
-      # nc -z port probes from gd-dvwa to each gd-internal host. No marker: Zeek
-      # conn.log entries are matched by destination port + the step's time window.
+      # nc -z port probes from gd-dvwa to each gd-internal host. Zeek conn.log entries
+      # matched by destination port + source IP (gd-dvwa's gd-internal address) + the
+      # step's own (capped) time window — the source-IP pin plus the tight window is
+      # what stops lateral_movement's or persistence's own port-22 ssh traffic, or
+      # collection_redis's port-6379 traffic, from satisfying this step instead.
       - index: archives
         location_contains: zeek
-        field_equals: {data.id_resp_p: 6379}
+        field_equals: {data.id_resp_p: 6379, data.id_orig_h: "{dvwa_ip}"}
       - index: archives
         location_contains: zeek
-        field_equals: {data.id_resp_p: 22}
+        field_equals: {data.id_resp_p: 22, data.id_orig_h: "{dvwa_ip}"}
       - index: archives
         location_contains: zeek
-        field_equals: {data.id_resp_p: 5432}
+        field_equals: {data.id_resp_p: 5432, data.id_orig_h: "{dvwa_ip}"}
 
   - name: credential_access
     technique: T1552.001
@@ -57,10 +71,12 @@ steps:
     technique: T1021.004
     host: gd-ssh
     expect_any:
-      # ssh-box's own Wazuh agent (gd-ssh) raises the sshd success alert.
+      # ssh-box's own Wazuh agent (gd-ssh) raises the sshd success alert. Pinning the
+      # source IP (gd-dvwa's gd-internal address) in the matched text rules out any
+      # other host's ssh success landing in this step's window.
       - index: alerts
         agent_name: gd-ssh
-        text_contains: "Accepted password for labuser"
+        text_contains: "Accepted password for labuser from {dvwa_ip}"
 
   - name: collection_redis
     technique: T1005
@@ -68,7 +84,7 @@ steps:
     expect_any:
       - index: archives
         location_contains: zeek
-        field_equals: {data.id_resp_p: 6379}
+        field_equals: {data.id_resp_p: 6379, data.id_orig_h: "{dvwa_ip}"}
 
   - name: persistence
     technique: T1053.003
