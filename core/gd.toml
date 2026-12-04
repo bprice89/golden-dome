@@ -1,0 +1,11 @@
+# Non-secret Golden Dome settings. Secrets come from .env.
+indexer_url = "https://127.0.0.1:9200"
+ollama_url = "http://127.0.0.1:11434"
+ollama_model = "qwen3:8b"
+group_window_s = 1800
+retriage_cooldown_s = 60
+case_token_budget = 30000
+# Agents that only observe (sensors on the VM); their own name is never a case subject.
+sensor_agents = ["gd-lab-vm"]
+# Infra containers whose alerts must not glue cases together.
+infra_container_globs = ["gd-wazuh-*"]

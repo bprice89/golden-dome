@@ -1,0 +1,17 @@
+# Golden Dome store. Host-side (Docker Desktop), loopback only; the lab never connects here.
+name: gdcore
+services:
+  postgres:
+    image: ${PG_IMAGE:?}
+    environment:
+      POSTGRES_USER: gd
+      POSTGRES_DB: gd
+      POSTGRES_PASSWORD: ${GD_PG_PASSWORD:?set GD_PG_PASSWORD in .env}
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gd -d gd"]
+      interval: 2s
+      retries: 30
+volumes:
+  pgdata:

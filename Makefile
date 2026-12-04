@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
+.PHONY: core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -56,3 +56,21 @@ s1:
 # Throwaway read-only dashboard spike at http://127.0.0.1:8900 (needs VM + Wazuh up).
 mission:
 	uv run python mission/backend.py
+
+CORE_COMPOSE := docker compose -p gdcore --env-file core/versions.env --env-file .env -f core/compose.yml
+
+# Golden Dome store on the Mac (Docker Desktop), then schema migrations.
+core-up:
+	$(CORE_COMPOSE) up -d --wait
+	uv run python -m gd.store.db migrate
+
+core-down:
+	$(CORE_COMPOSE) down
+
+# No services needed.
+test-unit:
+	uv run pytest tests/gd -m "not core and not llm and not lab"
+
+# Needs `make core-up` (and Ollama for llm-marked tests).
+test-core:
+	uv run pytest tests/gd -m "not lab"
