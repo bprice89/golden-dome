@@ -1,4 +1,6 @@
+import random
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -83,20 +85,23 @@ def test_suricata_selftest_signature():
 def test_zeek_conn_log():
     kali_ip = _nets("gd-kali")["gd-attacker"]
     dvwa_ip = _nets("gd-dvwa")["gd-attacker"]
-    _, since = _suricata_trigger()
+    port = random.randint(41000, 49000)  # unique source port identifies this connection
+    since = _now()
+    r = docker(f"exec gd-kali curl -s -o /dev/null -w '%{{http_code}}' --local-port {port} http://gd-dvwa/")
+    assert r.returncode == 0 and r.stdout.strip().startswith(("2", "3")), r
     wait_for_doc("wazuh-archives-*", _q(
-        ZEEK, since, {"term": {"data.id_resp_p": 80}},
+        ZEEK, since, {"term": {"data.id_resp_p": 80}}, {"term": {"data.id_orig_p": port}},
         {"match_phrase": {"data.id_orig_h": kali_ip}},
         {"match_phrase": {"data.id_resp_h": dvwa_ip}}))
 
 
 def test_auditd_execve_in_container():
-    since = _now()
-    r = docker("exec gd-ssh /usr/bin/uname -a")
-    assert r.returncode == 0 and "Linux" in r.stdout, r
+    marker, since = uuid.uuid4().hex, _now()
+    r = docker(f"exec gd-ssh /usr/bin/echo {marker}")
+    assert r.returncode == 0 and marker in r.stdout, r
     # exe is the container-side binary; the docker CLI's own execve has exe=/usr/bin/docker.
-    wait_for_doc("wazuh-archives-*", _q(AUDIT, since, {"match_phrase": {"data.audit.exe": "/usr/bin/uname"}},
-                                        {"match_phrase": {"full_log": "uname"}}))
+    wait_for_doc("wazuh-archives-*", _q(AUDIT, since, {"match_phrase": {"data.audit.exe": "/usr/bin/echo"}},
+                                        {"match_phrase": {"full_log": marker}}))
 
 
 @pytest.mark.slow
@@ -109,15 +114,26 @@ def test_sensors_survive_reboot():
     wait_for_doc("wazuh-archives-*", {"bool": {"filter": [
         {"match_phrase": {"agent.name": AGENT}},
         {"range": {"@timestamp": {"gte": since}}}]}}, timeout_s=deadline)
+    # Zeek must be supervised back up too: every zeekctl node running (bounded 3 min).
+    down = "?"
+    for _ in range(36):
+        down = vm("sudo /opt/zeek/bin/zeekctl status | awk 'NR>1 && $4!=\"running\"'", check=False).stdout.strip()
+        if not down and vm("systemctl is-active gd-zeek", check=False).stdout.strip() == "active":
+            break
+        time.sleep(5)
+    assert not down, f"zeek nodes not running after reboot: {down}"
     s_marker, s_since = _suricata_trigger()
     _wait_suricata(s_marker, s_since)
-    # Falco can miss the first exec in a container that started seconds ago (observed after
-    # boot), so retry with a fresh marker each time; every attempt is still a new trigger.
-    for attempt in range(4):
+    # Known gap: for roughly the first 1-2 minutes after Falco starts (cold boot) the first exec can
+    # go undetected; reproduced 3x, never in steady state (non-slow test has no retry) and not when
+    # the lab starts >90s after boot. Not root-caused. Retry only here, fresh marker each time, and
+    # require a hit within ~4 attempts.
+    for attempt in range(1, 5):
         f_marker, f_since = _falco_trigger()
         try:
             _wait_falco(f_marker, f_since, timeout_s=60)
-            break
+            print(f"falco detected on post-boot attempt {attempt}")
+            return
         except TimeoutError:
-            if attempt == 3:
-                raise
+            pass
+    pytest.fail("Falco never detected the shell exec after reboot (4 attempts)")

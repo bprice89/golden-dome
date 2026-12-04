@@ -21,10 +21,13 @@ add_repo() { # name key_url fingerprint sources_line
   echo "deb [arch=$(dpkg --print-architecture) signed-by=$key] $line" > "/etc/apt/sources.list.d/$name.list"
 }
 CODENAME_VER="$(. /etc/os-release && echo "$VERSION_ID")"
+# Falco: key identical to the copy in github.com/falcosecurity/falco-website (static/repo/falcosecurity-packages.asc); no fingerprint is published in the docs.
 add_repo falco https://falco.org/repo/falcosecurity-packages.asc \
   478B2FBBC75F4237B731DA4365106822B35B1B1F "https://download.falco.org/packages/deb stable main"
+# Wazuh: fingerprint as published in the Wazuh docs.
 add_repo wazuh https://packages.wazuh.com/key/GPG-KEY-WAZUH \
   0DCFCA5547B19D2A6099506096B3EE5F29111145 "https://packages.wazuh.com/4.x/apt/ stable main"
+# Zeek: matches https://build.opensuse.org/projects/security:zeek/signing_keys (OBS project page).
 add_repo zeek "https://download.opensuse.org/repositories/security:/zeek/xUbuntu_${CODENAME_VER}/Release.key" \
   F9FA0223B56B116C363737EF5DA57BDD6DD785CA "https://download.opensuse.org/repositories/security:/zeek/xUbuntu_${CODENAME_VER}/ /"
 apt-get update -y
@@ -52,14 +55,17 @@ dropin() { # unit extra-lines...
 }
 dropin suricata "ExecStartPre=/usr/local/sbin/gd-wait-bridges 120" "TimeoutStartSec=180" "Restart=on-failure" "RestartSec=15"
 dropin wazuh-agent
+# Falco must come up after docker so its container plugin can reach docker.sock.
+dropin falco-modern-bpf
 
 # Falco: modern eBPF, JSON to /var/log/falco/events.json. falcoctl would auto-update rules, so mask it.
 install -d -m 0755 /var/log/falco
 put "$S/falco/falco.yaml" /etc/falco/falco.yaml
 put "$S/falco/gd_rules.yaml" /etc/falco/rules.d/gd_rules.yaml
 systemctl mask falcoctl-artifact-follow.service
+systemctl daemon-reload
 systemctl enable falco-modern-bpf.service
-[ "$CHANGED" = 0 ] || systemctl restart falco-modern-bpf.service
+if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet falco-modern-bpf.service; then systemctl restart falco-modern-bpf.service; fi
 
 # Suricata: local rules only (no suricata-update), af-packet on the lab bridges.
 CHANGED=0
@@ -70,28 +76,34 @@ systemctl daemon-reload
 systemctl enable suricata.service
 if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet suricata.service; then systemctl restart suricata.service; fi
 
-# Zeek: zeekctl cluster (one worker per bridge), JSON logs. deploy is not a daemon, so wrap it in a oneshot unit.
+# Zeek: zeekctl cluster (one worker per bridge), JSON logs. deploy is not a daemon, so a supervisor script keeps the unit alive.
 CHANGED=0
 put "$S/zeek/node.cfg" /opt/zeek/etc/node.cfg
 put "$S/zeek/local.zeek" /opt/zeek/share/zeek/site/local.zeek
 sed -i -e 's/^MailConnectionSummary.*/MailConnectionSummary = 0/' -e 's/^MailHostUpDown.*/MailHostUpDown = 0/' /opt/zeek/etc/zeekctl.cfg
-cat > /etc/systemd/system/gd-zeek.service <<'UNIT'
+put "$S/gd-zeek-supervise.sh" /usr/local/sbin/gd-zeek-supervise 0755
+UNIT_TMP="$(mktemp)"
+cat > "$UNIT_TMP" <<'UNIT'
 [Unit]
 Description=Zeek (zeekctl) on the lab bridges
 After=docker.service
 Wants=docker.service
+StartLimitIntervalSec=0
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-TimeoutStartSec=300
+# The supervisor exits non-zero if deploy fails or any node dies, so systemd restarts it.
+Type=simple
 ExecStartPre=/usr/local/sbin/gd-wait-bridges 120
-ExecStart=/opt/zeek/bin/zeekctl deploy
+ExecStart=/usr/local/sbin/gd-zeek-supervise
 ExecStop=/opt/zeek/bin/zeekctl stop
+Restart=on-failure
+RestartSec=15
 
 [Install]
 WantedBy=multi-user.target
 UNIT
+put "$UNIT_TMP" /etc/systemd/system/gd-zeek.service
+rm -f "$UNIT_TMP"
 systemctl daemon-reload
 systemctl enable gd-zeek.service
 if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet gd-zeek.service; then systemctl restart gd-zeek.service; fi
@@ -108,4 +120,20 @@ chown root:wazuh /var/ossec/etc/ossec.conf
 systemctl daemon-reload
 systemctl enable wazuh-agent.service
 if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet wazuh-agent.service; then systemctl restart wazuh-agent.service; fi
-echo "sensors up"
+
+# Health gate: fail loudly unless everything is really running (bounded 3 min).
+fail=""
+for i in $(seq 1 36); do
+  fail=""
+  for u in falco-modern-bpf suricata gd-zeek auditd wazuh-agent; do
+    systemctl is-active --quiet "$u.service" || fail="$fail $u(not active)"
+  done
+  zs="$(/opt/zeek/bin/zeekctl status 2>&1 | awk 'NR>1 && $4!="running"')"
+  [ -z "$zs" ] || fail="$fail zeek-nodes-down"
+  grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null || fail="$fail wazuh-agent(not connected)"
+  auditctl -l | grep -q gd_exec || fail="$fail audit-rules-missing"
+  [ -z "$fail" ] && break
+  sleep 5
+done
+if [ -n "$fail" ]; then echo "sensors NOT healthy:$fail" >&2; exit 1; fi
+echo "sensors up (all units active, zeek nodes running, agent connected)"
