@@ -1,4 +1,5 @@
 """Log text is attacker-controlled. Flag text that reads like instructions to a model."""
+import json
 import re
 
 _PATTERNS = {
@@ -14,3 +15,17 @@ _COMPILED = {k: re.compile(v, re.I | re.M) for k, v in _PATTERNS.items()}
 
 def flag_instructions(text: str) -> list[str]:
     return [name for name, rx in _COMPILED.items() if rx.search(text or "")]
+
+
+def render_data_block(alert_id: int, fields: dict[str, object], nonce: str, max_field: int = 2000) -> str:
+    """One alert as an inert data block. Values are truncated and JSON-escaped (ASCII only, no < or >),
+    so nothing inside can close the block or smuggle control characters."""
+    safe = {}
+    for k, v in fields.items():
+        s = v if isinstance(v, str) else json.dumps(v, default=str)
+        if len(s) > max_field:
+            s = s[:max_field] + f"…[truncated {len(s) - max_field} chars]"
+        safe[k] = s
+    body = json.dumps(safe, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
+    tag = f'alert_data id="{int(alert_id)}" nonce="{nonce}"'
+    return f"<{tag}>\n{body}\n</{tag}>"

@@ -13,7 +13,9 @@ def finding(minutes: float = 0, **kw) -> Finding:
 
 
 def falco(container: str, minutes: float = 0, **kw) -> Finding:
-    return finding(minutes, container=container, title="shell in container", message=f"shell in {container}", **kw)
+    kw.setdefault("title", "shell in container")
+    kw.setdefault("message", f"shell in {container}")
+    return finding(minutes, container=container, **kw)
 
 
 def case_of(conn, alert_id: int) -> int:

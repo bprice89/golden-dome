@@ -58,13 +58,19 @@ def run_worker(settings: Settings, handlers: dict[str, Handler], stop: threading
                 conn.commit()
 
 
+def default_handlers(settings: Settings) -> dict[str, Handler]:
+    from gd.agents.triage import make_handler
+    return {"triage": make_handler(settings)}
+
+
 def main(handlers: dict[str, Handler] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(threadName)s %(message)s")
     settings, stop = load_settings(), threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     threads = [threading.Thread(target=run_poller, args=(settings, stop), name="poller"),
-               threading.Thread(target=run_worker, args=(settings, handlers or {}, stop), name="worker")]
+               threading.Thread(target=run_worker, args=(settings, handlers or default_handlers(settings), stop),
+                                name="worker")]
     for t in threads:
         t.start()
     for t in threads:

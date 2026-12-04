@@ -1,0 +1,93 @@
+"""Suggest-only triage: one schema-constrained LLM call per case run. Never changes case status."""
+import secrets
+from pathlib import Path
+from typing import Literal
+
+import psycopg
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field, ValidationError
+
+from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
+from gd.agents.untrusted import render_data_block
+from gd.config import Settings
+from gd.store import audit
+
+PROMPT_VERSION = "triage_v1"
+SYSTEM = (Path(__file__).parent / "prompts" / f"{PROMPT_VERSION}.txt").read_text()
+MAX_ALERTS = 20
+
+
+class TriageNote(BaseModel):
+    verdict: Literal["benign", "suspicious", "malicious", "unknown"]
+    severity: Literal["info", "low", "medium", "high", "critical"]
+    summary: str = Field(max_length=600)
+    reasons: list[str] = Field(max_length=5)
+    cited_alert_ids: list[int] = Field(min_length=1)
+
+
+def _step(conn, case_id, job_id, status, alert_ids, model, output=None, res: LLMResult | None = None):
+    conn.execute(
+        "INSERT INTO agent_steps (case_id, job_id, agent, model, prompt_version, status, input_alert_ids, output, "
+        "input_tokens, output_tokens) VALUES (%s,%s,'triage',%s,%s,%s,%s,%s,%s,%s)",
+        (case_id, job_id, model, PROMPT_VERSION, status, alert_ids, Jsonb(output) if output is not None else None,
+         res.input_tokens if res else 0, res.output_tokens if res else 0))
+
+
+def _prompt(case: dict, alerts: list[dict], total: int, nonce: str) -> str:
+    head = (f"Case {case['id']}: rule severity_id {case['severity_id']} (1-5), {total} alerts.\n"
+            f"Data blocks in this request carry nonce=\"{nonce}\".\n")
+    if total > len(alerts):
+        head += f"{total - len(alerts)} older alerts omitted; the newest {len(alerts)} follow.\n"
+    blocks = []
+    for a in alerts:
+        f = a["finding"]
+        blocks.append(render_data_block(a["id"], {
+            "time": a["time"].isoformat(), "severity_id": a["severity_id"], "rule": f"{a['rule_id']} {a['title']}",
+            "attacks": a["attacks"], "observer": f.get("observer"), "container": f.get("container"),
+            "src_ip": f.get("src_ip"), "dst_ip": f.get("dst_ip"), "user": f.get("user"),
+            "message": f.get("message", ""), "injection_flags": a["injection_flags"]}, nonce=nonce))
+    return head + "\n".join(blocks)
+
+
+def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings: Settings,
+                job_id: int | None = None) -> TriageNote | None:
+    """Writes one agent_steps row and, if the note is valid, the case's triage suggestion.
+    LLM transport errors propagate so the job is retried."""
+    case = conn.execute("SELECT id, severity_id FROM cases WHERE id = %s", (case_id,)).fetchone()
+    case_alert_ids = {r["alert_id"] for r in conn.execute(
+        "SELECT alert_id FROM case_alerts WHERE case_id = %s", (case_id,))}
+    alerts = list(conn.execute(
+        "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
+        "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, MAX_ALERTS)))[::-1]
+    shown = [a["id"] for a in alerts]
+
+    spent = conn.execute("SELECT coalesce(sum(input_tokens + output_tokens), 0) AS n FROM agent_steps "
+                         "WHERE case_id = %s AND agent = 'triage'", (case_id,)).fetchone()["n"]
+    if spent >= settings.case_token_budget:
+        _step(conn, case_id, job_id, "budget_exceeded", shown, llm.model, {"spent": spent})
+        audit.append(conn, "triage", "triage.budget_exceeded", {"case_id": case_id, "spent": spent})
+        return None
+
+    res = llm.complete_json(SYSTEM, _prompt(case, alerts, len(case_alert_ids), secrets.token_hex(12)),
+                            TriageNote.model_json_schema())
+    try:
+        note = TriageNote.model_validate(res.data)
+        foreign = set(note.cited_alert_ids) - case_alert_ids
+        if foreign:
+            raise ValueError(f"cites alerts outside the case: {sorted(foreign)}")
+    except (ValidationError, ValueError) as e:
+        _step(conn, case_id, job_id, "rejected", shown, res.model, {"error": str(e)[:1000], "raw": res.data}, res)
+        audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
+        return None
+
+    _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res)
+    conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
+                 "triage_at = now() WHERE id = %s", (note.verdict, note.severity, note.summary, case_id))
+    audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": note.verdict,
+                                                      "model": res.model, "prompt_version": PROMPT_VERSION})
+    return note
+
+
+def make_handler(settings: Settings, llm: TriageLLM | None = None):
+    llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model)
+    return lambda conn, job: triage_case(conn, job.case_id, llm, settings, job_id=job.id)

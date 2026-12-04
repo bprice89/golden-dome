@@ -10,7 +10,7 @@ def _listeners(port: int) -> list[str]:
     return [line.split()[8] for line in out.splitlines()[1:]]
 
 
-@pytest.mark.parametrize("port", [5433])
+@pytest.mark.parametrize("port", [5433, 11434])
 def test_core_ports_loopback_only(port):
     addrs = _listeners(port)
     assert addrs, f"nothing listening on {port}"
