@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up
+.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -48,3 +48,7 @@ sensors-up:
 restart:
 	limactl shell $(VM) -- sudo systemctl restart docker
 	$(MAKE) lab-up
+
+# Runs the S1 attack chain from gd-kali; writes runs/S1/<ts>/steps.jsonl.
+s1:
+	bash scenarios/S1/run.sh

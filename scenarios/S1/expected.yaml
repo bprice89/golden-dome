@@ -1,0 +1,83 @@
+# S1 scenario expected detections. Schema reused by M6's replay harness.
+#
+# step.expect_any: at least one item must match a Wazuh doc within the step's
+# recorded [start, end+120s] window for the step to count as detected.
+#
+# item fields (all optional except index):
+#   index:            "alerts" (wazuh-alerts-*) or "archives" (wazuh-archives-*)
+#   agent_name:       Wazuh agent.name to filter on (default: gd-lab-vm)
+#   location_contains: substring match against the doc's `location` field
+#   text_contains:    substring match against the doc's `full_log` field.
+#                     "{marker}" is replaced with the step's marker from steps.jsonl.
+#   field_equals:     {dotted.field: value} exact-term match (e.g. a Zeek port)
+id: S1
+steps:
+  - name: initial_access
+    technique: T1190
+    host: gd-dvwa
+    expect_any:
+      # DVWA's shell_exec() forks apache2 -> sh -c "ping ...; <injected>". Falco's
+      # built-in "Run shell untrusted" rule (parent=apache2, untrusted parent spawning
+      # a shell) fires on this, tagged T1059.004. The custom gd_shell_in_container rule
+      # does NOT fire here (see runbook: Falco container-scope attribution gap for
+      # apache-forked children) so this step intentionally uses the built-in rule instead.
+      - index: alerts
+        location_contains: falco
+        text_contains: "{marker}"
+
+  - name: discovery
+    technique: T1046
+    host: gd-dvwa
+    expect_any:
+      # nc -z port probes from gd-dvwa to each gd-internal host. No marker: Zeek
+      # conn.log entries are matched by destination port + the step's time window.
+      - index: archives
+        location_contains: zeek
+        field_equals: {data.id_resp_p: 6379}
+      - index: archives
+        location_contains: zeek
+        field_equals: {data.id_resp_p: 22}
+      - index: archives
+        location_contains: zeek
+        field_equals: {data.id_resp_p: 5432}
+
+  - name: credential_access
+    technique: T1552.001
+    host: gd-dvwa
+    expect_any:
+      # `cat config.inc.php | tee /tmp/cred.<marker>`: the injected sh -c string gets
+      # hex-encoded by the kernel's audit EXECVE record (it contains spaces), but the
+      # child `tee` process's own execve argv (just the marker-bearing path, no spaces)
+      # is captured in plain text. See runbook for the hex-encoding deviation.
+      - index: archives
+        location_contains: audit
+        text_contains: "cred.{marker}"
+
+  - name: lateral_movement
+    technique: T1021.004
+    host: gd-ssh
+    expect_any:
+      # ssh-box's own Wazuh agent (gd-ssh) raises the sshd success alert.
+      - index: alerts
+        agent_name: gd-ssh
+        text_contains: "Accepted password for labuser"
+
+  - name: collection_redis
+    technique: T1005
+    host: gd-redis
+    expect_any:
+      - index: archives
+        location_contains: zeek
+        field_equals: {data.id_resp_p: 6379}
+
+  - name: persistence
+    technique: T1053.003
+    host: gd-ssh
+    expect_any:
+      # gd-ssh has no cron/crontab binary (none of our pinned images install one), so
+      # the entry is staged by writing a crontab-style line straight into a file the
+      # compromised labuser account can write, via the same ssh pivot as lateral_movement.
+      # Detected the same way as credential_access: the marker-bearing `tee` argv.
+      - index: archives
+        location_contains: audit
+        text_contains: "crontab.{marker}"
