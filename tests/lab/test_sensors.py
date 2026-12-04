@@ -2,6 +2,7 @@ import random
 import subprocess
 import time
 import uuid
+from datetime import datetime
 
 import pytest
 
@@ -128,6 +129,36 @@ def test_zeek_conn_log():
         {"match_phrase": {"data.id_resp_h": dvwa_ip}}))
 
 
+@pytest.mark.slow
+def test_zeek_first_minute_shipped_when_agent_starts_first():
+    # Boot race: if the agent starts before Zeek creates conn.log, logcollector only finds the file
+    # ~64s later and starts at its end, dropping Zeek's first minute.
+    # Quiet bridges, like a fresh boot before `make lab-up`: pause every lab container.
+    lab = "$(sudo docker ps -q --filter label=com.docker.compose.project=gdlab)"
+    try:
+        vm("sudo systemctl stop wazuh-agent gd-zeek")
+        vm(f"sudo sh -c 'rm -f $(readlink -f {ZEEK})'")  # at boot the file doesn't exist yet
+        vm(f"sudo docker pause {lab}")
+        vm("sudo systemctl start --no-block wazuh-agent && sleep 5 && sudo systemctl start --no-block gd-zeek")
+        for _ in range(36):  # bounded 3 min: agent active and Zeek's conn.log present
+            if (vm("systemctl is-active wazuh-agent", check=False).stdout.strip() == "active"
+                    and vm(f"sudo test -e {ZEEK}", check=False).returncode == 0):
+                break
+            time.sleep(5)
+        else:
+            pytest.fail("agent not active or conn.log missing after 3 min")
+    finally:
+        vm(f"sudo docker unpause $(sudo docker ps -q --filter status=paused "
+           f"--filter label=com.docker.compose.project=gdlab)", check=False)
+        vm("sudo systemctl start wazuh-agent gd-zeek", check=False)  # idempotent; restores on early failure
+    born = int(vm(f"sudo sh -c 'stat -c %W $(readlink -f {ZEEK})'").stdout)
+    assert born > 0, "no birth time on conn.log's filesystem"
+    up = int(vm("systemctl show wazuh-agent -p ActiveEnterTimestamp --value | xargs -I{} date -d {} +%s").stdout)
+    assert up >= born, f"agent active at {up}, before conn.log was created at {born}"
+    # First connection after startup must be shipped (logcollector didn't start past it).
+    test_zeek_conn_log()
+
+
 def test_auditd_execve_in_container():
     marker, since = uuid.uuid4().hex, _now()
     r = docker(f"exec gd-ssh /usr/bin/echo {marker}")
@@ -139,6 +170,27 @@ def test_auditd_execve_in_container():
 
 def test_ssh_agent_active():
     _wait_agent_active(SSH_AGENT, timeout_s=120)
+
+
+def test_ssh_agent_survives_restart():
+    # A restart keeps client.keys and /run; stale pidfiles pointing at a live PID (1) block daemons.
+    before = _wait_agent_active(SSH_AGENT, timeout_s=120)
+    docker(f"exec {SSH_AGENT} sh -c 'echo 1 > /run/rsyslogd.pid; "
+           f"echo 1 > /var/ossec/var/run/wazuh-agentd-1.pid'")
+    docker(f"restart {SSH_AGENT}")
+    # Manager shows the old agent "active" for minutes; require a keepalive from the new process.
+    restarted = datetime.fromisoformat(_now().replace("Z", "+00:00"))
+    a = None
+    for _ in range(18):  # bounded 3 min; agent keepalive is every 10s
+        a = _agent(SSH_AGENT)
+        if a and a.get("lastKeepAlive") and datetime.fromisoformat(a["lastKeepAlive"]) > restarted:
+            break
+        time.sleep(10)
+    else:
+        pytest.fail(f"no keepalive from {SSH_AGENT} after restart at {restarted}: {a}")
+    assert a["id"] == before["id"]
+    for proc in ("sshd", "rsyslogd", "wazuh-agentd"):  # the entrypoint exits if any is missing
+        assert vm(f"sudo docker exec {SSH_AGENT} pgrep -x {proc}", check=False).returncode == 0, proc
 
 
 def test_ssh_auth_failures_alert():

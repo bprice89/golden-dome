@@ -9,14 +9,19 @@ sed -i "s|<address>[^<]*</address>|<address>${WAZUH_MANAGER}</address>|" "$OSSEC
 # sshd logs to syslog (auth.log); the agent tails that file.
 grep -q '/var/log/auth.log' "$OSSEC/etc/ossec.conf" || sed -i 's|</ossec_config>|  <localfile>\n    <log_format>syslog</log_format>\n    <location>/var/log/auth.log</location>\n  </localfile>\n</ossec_config>|' "$OSSEC/etc/ossec.conf"
 
+# Pidfiles survive a docker restart; if their PID is reused, rsyslogd and wazuh-control treat the
+# daemon as already running. Nothing else runs yet, so they are all stale.
+rm -f /run/rsyslogd.pid "$OSSEC"/var/run/*.pid
 rsyslogd -n &
 RSYSLOG=$!
 for _ in $(seq 1 50); do [ -S /dev/log ] && break; sleep 0.1; done
 /usr/sbin/sshd -D &
 SSHD=$!
 
-# Fresh container, fresh key: always register (manager replaces the old gd-ssh entry).
-until "$OSSEC/bin/agent-auth" -m "$WAZUH_MANAGER" -A "$WAZUH_AGENT_NAME"; do
+# Enroll only without a key. A fresh container gets a new key (manager replaces the old entry);
+# a restarted one keeps client.keys, and re-enrolling with that same key is refused as a duplicate.
+until awk -v n="$WAZUH_AGENT_NAME" '$2 == n {f=1} END {exit !f}' "$OSSEC/etc/client.keys" 2>/dev/null \
+    || "$OSSEC/bin/agent-auth" -m "$WAZUH_MANAGER" -A "$WAZUH_AGENT_NAME"; do
   kill -0 $SSHD 2>/dev/null || exit 1
   echo "enrollment failed, retrying in 5s" >&2; sleep 5
 done

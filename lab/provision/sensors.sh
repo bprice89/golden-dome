@@ -54,7 +54,9 @@ dropin() { # unit extra-lines...
     > "/etc/systemd/system/$1.service.d/gd.conf"
 }
 dropin suricata "ExecStartPre=/usr/local/sbin/gd-wait-bridges 120" "TimeoutStartSec=180" "Restart=on-failure" "RestartSec=15"
-dropin wazuh-agent
+# Logcollector re-checks a missing file only every ~64s, then starts at its end, so start the
+# agent after Zeek has created conn.log (bounded; the agent still starts if Zeek never does).
+dropin wazuh-agent "ExecStartPre=-/bin/sh -c 'for i in \$\$(seq 80); do [ -e /opt/zeek/logs/current/conn.log ] && exit 0; sleep 1; done'" "TimeoutStartSec=150"
 # Falco must come up after docker so its container plugin can reach docker.sock.
 dropin falco-modern-bpf
 
