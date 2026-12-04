@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset
+.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -39,6 +39,10 @@ wazuh-down:
 # Also deletes Wazuh data volumes (needed after changing indexer passwords).
 wazuh-reset:
 	limactl shell $(VM) -- $(WAZUH_COMPOSE) down -v
+
+# Needs Wazuh up (the agent enrolls on 127.0.0.1:1515) and the lab up (bridges).
+sensors-up:
+	limactl shell $(VM) -- sudo bash /mnt/lab/provision/sensors.sh
 
 # Restart the docker daemon, then bring the lab back.
 restart:

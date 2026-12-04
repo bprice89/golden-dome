@@ -1,0 +1,5 @@
+# Every execve (host and container processes), plus identity and SSH key changes.
+-a always,exit -F arch=b64 -S execve -k gd_exec
+-w /etc/shadow -p wa -k gd_identity
+-w /etc/passwd -p wa -k gd_identity
+-w /root/.ssh -p wa -k gd_ssh_keys

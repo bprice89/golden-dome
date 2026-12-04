@@ -1,0 +1,9 @@
+# Default rules only flag shells with a tty; agents and scripts exec without one.
+- rule: gd_shell_in_container
+  desc: A shell process was spawned in a container, with or without a tty.
+  condition: spawned_process and container and shell_procs
+  output: >-
+    Shell spawned in container (user=%user.name container=%container.name
+    image=%container.image.repository cmdline=%proc.cmdline parent=%proc.pname)
+  priority: WARNING
+  tags: [gd, container, shell]
