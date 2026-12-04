@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -43,6 +43,12 @@ wazuh-reset:
 # Needs Wazuh up (the agent enrolls on 127.0.0.1:1515) and the lab up (bridges).
 sensors-up:
 	limactl shell $(VM) -- sudo bash /mnt/lab/provision/sensors.sh
+
+# Key-only VM user mission control uses to read lab state (see lab/provision/inspect.sh).
+lab-inspect:
+	@test -f ~/.ssh/gd_lab_inspect || ssh-keygen -q -t ed25519 -N '' -C gd-lab-inspect -f ~/.ssh/gd_lab_inspect
+	limactl shell $(VM) -- sudo bash /mnt/lab/provision/inspect.sh < ~/.ssh/gd_lab_inspect.pub
+	rm -f ~/.ssh/gd_lab_inspect_known_hosts  # a recreated VM has a new host key
 
 # Restart the docker daemon, then bring the lab back.
 restart:

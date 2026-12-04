@@ -1,0 +1,14 @@
+#!/bin/sh
+# Read-only lab view for mission control: `ps` or `net <lab network>`. Anything else is refused.
+set -eu
+case "$#:${1:-}" in
+  1:ps)
+    exec docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' ;;
+  2:net)
+    case "$2" in
+      gd-attacker|gd-dmz|gd-internal)
+        exec docker network inspect "$2" --format '{{range .Containers}}{{.Name}}|{{.IPv4Address}}{{"\n"}}{{end}}' ;;
+    esac ;;
+esac
+echo "usage: gd-lab-inspect ps | net <gd-attacker|gd-dmz|gd-internal>" >&2
+exit 64
