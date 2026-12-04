@@ -8,7 +8,7 @@ export DEBIAN_FRONTEND=noninteractive
 . /mnt/lab/versions.env
 
 apt-get update -y
-apt-get install -y ca-certificates curl gnupg auditd audispd-plugins
+apt-get install -y ca-certificates curl gnupg dnsutils auditd audispd-plugins
 
 # Runtime state (certs, generated config, data) lives here, not in the ro mount.
 install -d -m 0755 -o root -g root /opt/gd
