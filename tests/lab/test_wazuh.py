@@ -1,3 +1,5 @@
+import glob
+import hashlib
 import json
 import re
 import subprocess
@@ -105,3 +107,12 @@ def test_manager_does_not_route():
 def test_upstream_default_credentials_rejected(user, pw):
     r = httpx.get("https://127.0.0.1:9200/_cluster/health", auth=(user, pw), verify=False)
     assert r.status_code == 401, (user, r.status_code)
+
+
+def test_manager_config_stamp_current():
+    # up.sh recreates the manager when these inputs change; a stale stamp means it did not.
+    c = "lab/wazuh/config/"
+    files = [c + "enable-archives.sh", *sorted(glob.glob(c + "gd_*.xml")), c + "wazuh_manager.conf"]
+    h = hashlib.sha256(b"".join(open(f, "rb").read() for f in files)).hexdigest()
+    stamp = vm("sudo cat /opt/gd/wazuh/config/.managerstamp", check=False).stdout.strip()
+    assert stamp == h, f"stamp {stamp!r} != {h}: run make wazuh-up"

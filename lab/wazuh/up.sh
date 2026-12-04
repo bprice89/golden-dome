@@ -47,6 +47,16 @@ chown 1000:1000 "$D/config/wazuh.yml"
 
 $COMPOSE up -d
 
+# The manager only reads its bind-mounted config at container creation, so recreate it when
+# those inputs change. Hash order: enable-archives.sh, gd_*.xml (sorted), wazuh_manager.conf.
+C=/mnt/lab/wazuh/config
+mstamp="$(cat $C/enable-archives.sh $(ls $C/gd_*.xml | LC_ALL=C sort) $C/wazuh_manager.conf | sha256sum | cut -d' ' -f1)"
+if [ "$(cat $D/config/.managerstamp 2>/dev/null)" != "$mstamp" ]; then
+  echo "manager config changed: recreating wazuh.manager"
+  $COMPOSE up -d --force-recreate --no-deps wazuh.manager
+  printf '%s' "$mstamp" > "$D/config/.managerstamp"
+fi
+
 # Wait (bounded, 10 min) for the indexer, then apply the 7-day archives policy.
 IDX_AUTH="$(get WAZUH_INDEXER_USER):$(get WAZUH_INDEXER_PASSWORD)"
 for i in $(seq 1 60); do
