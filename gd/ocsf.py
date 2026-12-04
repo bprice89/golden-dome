@@ -1,0 +1,81 @@
+"""Wazuh alert -> OCSF Detection Finding (class 2004), plus the entities a case groups on."""
+from datetime import datetime
+from fnmatch import fnmatch
+from typing import Literal
+
+from pydantic import BaseModel
+
+from gd.config import Settings
+
+# Wazuh rule.level upper bound -> OCSF severity_id (1 Informational .. 5 Critical).
+_SEVERITY = [(3, 1), (6, 2), (9, 3), (12, 4), (15, 5)]
+
+
+class Finding(BaseModel):
+    class_uid: Literal[2004] = 2004
+    uid: str
+    time: datetime
+    severity_id: int
+    title: str
+    rule_uid: str
+    attacks: list[str] = []
+    observer: str             # agent that reported it
+    src_ip: str | None = None
+    dst_ip: str | None = None
+    observer_ip: str | None = None
+    container: str | None = None
+    user: str | None = None
+    message: str = ""         # untrusted log text, untruncated here
+
+
+def _get(d: dict, path: str):
+    for k in path.split("."):
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def _severity(level: int) -> int:
+    return next(s for hi, s in _SEVERITY if level <= hi) if level <= 15 else 5
+
+
+def wazuh_to_finding(doc_id: str, src: dict) -> Finding:
+    data = src.get("data") or {}
+    rule = src.get("rule") or {}
+    message = (_get(data, "output") or _get(data, "alert.signature") or src.get("full_log") or "")
+    return Finding(
+        uid=doc_id,
+        time=src["@timestamp"],
+        severity_id=_severity(int(rule.get("level", 0))),
+        title=rule.get("description", ""),
+        rule_uid=str(rule.get("id", "")),
+        attacks=list(_get(rule, "mitre.id") or []),
+        observer=_get(src, "agent.name") or "",
+        observer_ip=_get(src, "agent.ip"),
+        src_ip=data.get("src_ip") or data.get("srcip"),
+        dst_ip=data.get("dest_ip") or data.get("dstip"),
+        container=_get(data, "output_fields.container.name"),
+        # Auth events only: Falco's user is almost always root and would glue every case together.
+        user=data.get("dstuser") or data.get("srcuser"),
+        message=str(message),
+    )
+
+
+def subject_entities(f: Finding, settings: Settings) -> list[tuple[str, str]]:
+    """What the alert is about. Sensor agents and infra (Wazuh itself) are never subjects."""
+    out: list[tuple[str, str]] = []
+    if f.container and not any(fnmatch(f.container, g) for g in settings.infra_container_globs):
+        out.append(("container", f.container))
+    elif f.container:
+        return []  # alert about infra: nothing to group on
+    if f.observer and f.observer not in settings.sensor_agents:
+        out.append(("host", f.observer))
+        if f.observer_ip and f.observer_ip != "127.0.0.1":
+            out.append(("ip", f.observer_ip))
+    for ip in (f.src_ip, f.dst_ip):
+        if ip and ip not in settings.infra_ips:
+            out.append(("ip", ip))
+    if f.user:
+        out.append(("user", f.user))
+    return list(dict.fromkeys(out))

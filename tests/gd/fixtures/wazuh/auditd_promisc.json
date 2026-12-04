@@ -1,0 +1,73 @@
+{
+ "_id": "8XauQaIBVGUGQiD8PqTW",
+ "_source": {
+  "@timestamp": "2026-12-04T15:31:03.189Z",
+  "agent": {
+   "id": "001",
+   "ip": "127.0.0.1",
+   "name": "gd-lab-vm"
+  },
+  "data": {
+   "audit": {
+    "auid": "4294967295",
+    "dev": "vethac1cc86",
+    "gid": "0",
+    "id": "18910",
+    "old_prom": "256",
+    "prom": "0",
+    "session": "4294967295",
+    "type": "ANOM_PROMISCUOUS",
+    "uid": "0"
+   }
+  },
+  "decoder": {
+   "name": "auditd",
+   "parent": "auditd"
+  },
+  "full_log": "type=ANOM_PROMISCUOUS msg=audit(1796398261.503:18910): dev=vethac1cc86 prom=0 old_prom=256 auid=4294967295 uid=0 gid=0 ses=4294967295\u001dAUID=\"unset\" UID=\"root\" GID=\"root\"",
+  "id": "1796398263.21755829",
+  "input": {
+   "type": "log"
+  },
+  "location": "/var/log/audit/audit.log",
+  "manager": {
+   "name": "wazuh.manager"
+  },
+  "rule": {
+   "description": "Auditd: Device enables promiscuous mode.",
+   "firedtimes": 22,
+   "gdpr": [
+    "IV_30.1.g",
+    "IV_35.7.d"
+   ],
+   "gpg13": [
+    "4.14"
+   ],
+   "groups": [
+    "audit",
+    "audit_anom"
+   ],
+   "hipaa": [
+    "164.312.b"
+   ],
+   "id": "80710",
+   "level": 10,
+   "mail": false,
+   "nist_800_53": [
+    "AU.6",
+    "SI.4"
+   ],
+   "pci_dss": [
+    "10.6.1",
+    "11.4"
+   ],
+   "tsc": [
+    "CC6.1",
+    "CC6.8",
+    "CC7.2",
+    "CC7.3"
+   ]
+  },
+  "timestamp": "2026-12-04T15:31:03.189+0000"
+ }
+}

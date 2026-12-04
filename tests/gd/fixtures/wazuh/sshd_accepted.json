@@ -1,0 +1,90 @@
+{
+ "_id": "YXauQaIBVGUGQiD8AaLC",
+ "_source": {
+  "@timestamp": "2026-12-04T15:30:51.669Z",
+  "agent": {
+   "id": "012",
+   "ip": "172.18.0.3",
+   "name": "gd-ssh"
+  },
+  "data": {
+   "dstuser": "labuser",
+   "srcip": "172.18.0.4",
+   "srcport": "34398"
+  },
+  "decoder": {
+   "name": "sshd",
+   "parent": "sshd"
+  },
+  "full_log": "2026-12-04T15:30:50.438517+00:00 gd-ssh sshd[886]: Accepted password for labuser from 172.18.0.4 port 34398 ssh2",
+  "id": "1796398251.21750668",
+  "input": {
+   "type": "log"
+  },
+  "location": "/var/log/auth.log",
+  "manager": {
+   "name": "wazuh.manager"
+  },
+  "predecoder": {
+   "program_name": "sshd",
+   "timestamp": "2026-12-04T15:30:50.438517+00:00"
+  },
+  "rule": {
+   "description": "Multiple authentication failures followed by a success.",
+   "firedtimes": 1,
+   "frequency": 2,
+   "gdpr": [
+    "IV_35.7.d",
+    "IV_32.2"
+   ],
+   "gpg13": [
+    "7.1",
+    "7.8"
+   ],
+   "groups": [
+    "syslog",
+    "attacks"
+   ],
+   "hipaa": [
+    "164.312.b"
+   ],
+   "id": "40112",
+   "level": 12,
+   "mail": true,
+   "mitre": {
+    "id": [
+     "T1078",
+     "T1110"
+    ],
+    "tactic": [
+     "Defense Evasion",
+     "Persistence",
+     "Privilege Escalation",
+     "Initial Access",
+     "Credential Access"
+    ],
+    "technique": [
+     "Valid Accounts",
+     "Brute Force"
+    ]
+   },
+   "nist_800_53": [
+    "AU.14",
+    "AC.7",
+    "SI.4"
+   ],
+   "pci_dss": [
+    "10.2.4",
+    "10.2.5",
+    "11.4"
+   ],
+   "tsc": [
+    "CC6.1",
+    "CC6.8",
+    "CC7.2",
+    "CC7.3"
+   ]
+  },
+  "timestamp": "2026-12-04T15:30:51.669+0000"
+ }
+}

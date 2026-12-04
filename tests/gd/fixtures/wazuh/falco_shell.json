@@ -1,0 +1,62 @@
+{
+ "_id": "c3asQaIBVGUGQiD8bZbT",
+ "_source": {
+  "@timestamp": "2026-12-04T15:29:00.952Z",
+  "agent": {
+   "id": "001",
+   "ip": "127.0.0.1",
+   "name": "gd-lab-vm"
+  },
+  "data": {
+   "hostname": "lima-gd-lab",
+   "output": "10:28:59.636401323: Warning Shell spawned in container (user=root container=gd-dvwa image= cmdline=sh -c id # f1887490410b47449df4b4f3cf42dfa9 parent=containerd-shim)",
+   "output_fields": {
+    "container": {
+     "name": "gd-dvwa"
+    },
+    "evt": {
+     "time": "1796398139636401408.000000"
+    },
+    "proc": {
+     "cmdline": "sh -c id # f1887490410b47449df4b4f3cf42dfa9",
+     "pname": "containerd-shim"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "priority": "Warning",
+   "rule": "gd_shell_in_container",
+   "source": "syscall",
+   "tags": [
+    "container",
+    "gd",
+    "shell"
+   ],
+   "time": "2026-12-04T15:28:59.636401323Z"
+  },
+  "decoder": {
+   "name": "json"
+  },
+  "full_log": "{\"hostname\":\"lima-gd-lab\",\"output\":\"10:28:59.636401323: Warning Shell spawned in container (user=root container=gd-dvwa image= cmdline=sh -c id # f1887490410b47449df4b4f3cf42dfa9 parent=containerd-shim)\",\"output_fields\":{\"container.image.repository\":\"\",\"container.name\":\"gd-dvwa\",\"evt.time\":1.7963981396364014e+18,\"proc.cmdline\":\"sh -c id # f1887490410b47449df4b4f3cf42dfa9\",\"proc.pname\":\"containerd-shim\",\"user.name\":\"root\"},\"priority\":\"Warning\",\"rule\":\"gd_shell_in_container\",\"source\":\"syscall\",\"tags\":[\"container\",\"gd\",\"shell\"],\"time\":\"2026-12-04T15:28:59.636401323Z\"}",
+  "id": "1796398140.21535147",
+  "input": {
+   "type": "log"
+  },
+  "location": "/var/log/falco/events.json",
+  "manager": {
+   "name": "wazuh.manager"
+  },
+  "rule": {
+   "description": "Falco: gd_shell_in_container (Warning)",
+   "firedtimes": 62,
+   "groups": [
+    "falco"
+   ],
+   "id": "100103",
+   "level": 7,
+   "mail": false
+  },
+  "timestamp": "2026-12-04T15:29:00.952+0000"
+ }
+}

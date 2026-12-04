@@ -1,0 +1,83 @@
+{
+ "_id": "m3asQaIBVGUGQiD8pZaP",
+ "_source": {
+  "@timestamp": "2026-12-04T15:29:20.953Z",
+  "agent": {
+   "id": "001",
+   "ip": "127.0.0.1",
+   "name": "gd-lab-vm"
+  },
+  "data": {
+   "alert": {
+    "action": "allowed",
+    "category": "Not Suspicious Traffic",
+    "gid": "1",
+    "rev": "1",
+    "severity": "3",
+    "signature": "GD IDS selftest (header)",
+    "signature_id": "9000001"
+   },
+   "app_proto": "http",
+   "dest_ip": "172.19.0.4",
+   "dest_port": "80",
+   "direction": "to_server",
+   "event_type": "alert",
+   "flow": {
+    "bytes_toclient": "665",
+    "bytes_toserver": "403",
+    "dest_ip": "172.19.0.4",
+    "dest_port": "80",
+    "pkts_toclient": "3",
+    "pkts_toserver": "4",
+    "src_ip": "172.19.0.5",
+    "src_port": "39442",
+    "start": "2026-12-04T10:29:19.931758-0500"
+   },
+   "flow_id": "2031547273132230.000000",
+   "http": {
+    "hostname": "gd-dvwa",
+    "http_content_type": "text/html",
+    "http_method": "GET",
+    "http_user_agent": "curl/8.23.0",
+    "length": "0",
+    "protocol": "HTTP/1.1",
+    "redirect": "login.php",
+    "status": "302",
+    "url": "/?m=0f3162ef84324d9381973e705f9efadf"
+   },
+   "in_iface": "gd-attacker",
+   "payload": "R0VUIC8/bT0wZjMxNjJlZjg0MzI0ZDkzODE5NzNlNzA1ZjllZmFkZiBIVFRQLzEuMQ0KSG9zdDogZ2QtZHZ3YQ0KVXNlci1BZ2VudDogY3VybC84LjIzLjANCkFjY2VwdDogKi8qDQpYLVRlc3Q6IGdkLWlkcy1zZWxmdGVzdA0KDQo=",
+   "payload_printable": "GET /?m=0f3162ef84324d9381973e705f9efadf HTTP/1.1\r\nHost: gd-dvwa\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\nX-Test: gd-ids-selftest\r\n\r\n",
+   "pkt_src": "wire/pcap",
+   "proto": "TCP",
+   "src_ip": "172.19.0.5",
+   "src_port": "39442",
+   "stream": "1",
+   "timestamp": "2026-12-04T10:29:19.932542-0500",
+   "tx_id": "0"
+  },
+  "decoder": {
+   "name": "json"
+  },
+  "id": "1796398160.21536455",
+  "input": {
+   "type": "log"
+  },
+  "location": "/var/log/suricata/eve.json",
+  "manager": {
+   "name": "wazuh.manager"
+  },
+  "rule": {
+   "description": "Suricata: Alert - GD IDS selftest (header)",
+   "firedtimes": 2,
+   "groups": [
+    "ids",
+    "suricata"
+   ],
+   "id": "86601",
+   "level": 3,
+   "mail": false
+  },
+  "timestamp": "2026-12-04T15:29:20.953+0000"
+ }
+}

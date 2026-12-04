@@ -19,6 +19,7 @@ class Settings(BaseModel):
     case_token_budget: int = 30000
     sensor_agents: list[str]
     infra_container_globs: list[str]
+    infra_ips: list[str] = []  # e.g. the Wazuh manager's lab-network addresses
 
 
 def _read_env(path: Path) -> dict[str, str]:

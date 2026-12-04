@@ -1,0 +1,72 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from gd.config import Settings
+from gd.ocsf import wazuh_to_finding, subject_entities
+
+FIX = Path(__file__).parent / "fixtures" / "wazuh"
+SETTINGS = Settings(pg_dsn="x", indexer_url="x", indexer_user="x", indexer_password="x", ollama_url="x",
+                    ollama_model="x", sensor_agents=["gd-lab-vm"], infra_container_globs=["gd-wazuh-*"])
+
+
+def load(name):
+    d = json.loads((FIX / f"{name}.json").read_text())
+    return wazuh_to_finding(d["_id"], d["_source"])
+
+
+def _doc(level):
+    return {"@timestamp": "2026-12-04T15:00:00.000Z", "rule": {"level": level, "id": "1", "description": "x"},
+            "agent": {"name": "a", "id": "001"}}
+
+
+@pytest.mark.parametrize("level,sev", [(3, 1), (4, 2), (9, 3), (10, 4), (15, 5)])
+def test_severity_map(level, sev):
+    assert wazuh_to_finding("id", _doc(level)).severity_id == sev
+
+
+def test_finding_basics():
+    f = load("sshd_accepted")
+    assert f.class_uid == 2004
+    assert f.rule_uid == "40112" and f.observer == "gd-ssh"
+    assert f.attacks == ["T1078", "T1110"]
+    assert "Accepted password for labuser" in f.message
+
+
+def test_falco_subject_is_container():
+    ents = subject_entities(load("falco_shell"), SETTINGS)
+    assert ("container", "gd-dvwa") in ents
+    assert ("host", "gd-lab-vm") not in ents
+    assert not any(t == "user" for t, _ in ents)  # Falco's "root" must not become a grouping key
+
+
+def test_wazuh_container_is_not_subject():
+    assert subject_entities(load("falco_wazuh_noise"), SETTINGS) == []
+
+
+def test_sensor_only_alert_has_no_subject():
+    assert subject_entities(load("auditd_promisc"), SETTINGS) == []
+
+
+def test_sshd_subject_is_agent_host_and_src_ip():
+    ents = subject_entities(load("sshd_accepted"), SETTINGS)
+    assert {("host", "gd-ssh"), ("ip", "172.18.0.4"), ("ip", "172.18.0.3"), ("user", "labuser")} <= set(ents)
+
+
+def test_suricata_ips():
+    f = load("suricata_selftest")
+    assert (f.src_ip, f.dst_ip) == ("172.19.0.5", "172.19.0.4")
+    assert f.attacks == []
+    assert "GD IDS selftest" in f.message
+    assert {("ip", "172.19.0.5"), ("ip", "172.19.0.4")} == set(subject_entities(f, SETTINGS))
+
+
+def test_missing_fields_do_not_raise():
+    f = wazuh_to_finding("id", _doc(3))
+    assert f.title == "x" and f.message == "" and subject_entities(f, SETTINGS) == [("host", "a")]
+
+
+def test_wazuh_manager_ip_is_not_subject():
+    s = SETTINGS.model_copy(update={"infra_ips": ["172.19.0.4"]})
+    assert ("ip", "172.19.0.4") not in subject_entities(load("suricata_selftest"), s)

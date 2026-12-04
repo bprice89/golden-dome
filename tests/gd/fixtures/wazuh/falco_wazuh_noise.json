@@ -1,0 +1,65 @@
+{
+ "_id": "DHazQaIBVGUGQiD8S6zo",
+ "_source": {
+  "@timestamp": "2026-12-04T15:36:37.127Z",
+  "agent": {
+   "id": "001",
+   "ip": "127.0.0.1",
+   "name": "gd-lab-vm"
+  },
+  "data": {
+   "hostname": "lima-gd-lab",
+   "output": "10:36:36.212699049: Warning Shell spawned in container (user=root container=gd-wazuh-manager image=wazuh/wazuh-manager cmdline=sh -c last -n 20 parent=wazuh-logcollec)",
+   "output_fields": {
+    "container": {
+     "image": {
+      "repository": "wazuh/wazuh-manager"
+     },
+     "name": "gd-wazuh-manager"
+    },
+    "evt": {
+     "time": "1796398596212699136.000000"
+    },
+    "proc": {
+     "cmdline": "sh -c last -n 20",
+     "pname": "wazuh-logcollec"
+    },
+    "user": {
+     "name": "root"
+    }
+   },
+   "priority": "Warning",
+   "rule": "gd_shell_in_container",
+   "source": "syscall",
+   "tags": [
+    "container",
+    "gd",
+    "shell"
+   ],
+   "time": "2026-12-04T15:36:36.212699049Z"
+  },
+  "decoder": {
+   "name": "json"
+  },
+  "full_log": "{\"hostname\":\"lima-gd-lab\",\"output\":\"10:36:36.212699049: Warning Shell spawned in container (user=root container=gd-wazuh-manager image=wazuh/wazuh-manager cmdline=sh -c last -n 20 parent=wazuh-logcollec)\",\"output_fields\":{\"container.image.repository\":\"wazuh/wazuh-manager\",\"container.name\":\"gd-wazuh-manager\",\"evt.time\":1.7963985962126991e+18,\"proc.cmdline\":\"sh -c last -n 20\",\"proc.pname\":\"wazuh-logcollec\",\"user.name\":\"root\"},\"priority\":\"Warning\",\"rule\":\"gd_shell_in_container\",\"source\":\"syscall\",\"tags\":[\"container\",\"gd\",\"shell\"],\"time\":\"2026-12-04T15:36:36.212699049Z\"}",
+  "id": "1796398597.21763801",
+  "input": {
+   "type": "log"
+  },
+  "location": "/var/log/falco/events.json",
+  "manager": {
+   "name": "wazuh.manager"
+  },
+  "rule": {
+   "description": "Falco: gd_shell_in_container (Warning)",
+   "firedtimes": 148,
+   "groups": [
+    "falco"
+   ],
+   "id": "100103",
+   "level": 7,
+   "mail": false
+  },
+  "timestamp": "2026-12-04T15:36:37.127+0000"
+ }
+}
