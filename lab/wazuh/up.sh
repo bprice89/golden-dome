@@ -13,7 +13,7 @@ done
 umask 077
 install -d -m 0755 "$D" "$D/config"
 cat > "$D/.env.new"
-for k in WAZUH_INDEXER_USER WAZUH_INDEXER_PASSWORD WAZUH_API_USER WAZUH_API_PASSWORD WAZUH_DASHBOARD_PASSWORD; do
+for k in WAZUH_INDEXER_USER WAZUH_INDEXER_PASSWORD WAZUH_API_USER WAZUH_API_PASSWORD WAZUH_DASHBOARD_PASSWORD GD_READER_PASSWORD; do
   grep -q "^$k=." "$D/.env.new" || { echo "missing $k in .env" >&2; rm -f "$D/.env.new"; exit 1; }
 done
 mv "$D/.env.new" "$D/.env"
@@ -91,4 +91,12 @@ curl -sk -u "$IDX_AUTH" -X PUT -H 'Content-Type: application/json' --fail-with-b
 # Attach to any archives index that predates the policy (no-op when none exist).
 curl -sk -u "$IDX_AUTH" -X POST -H 'Content-Type: application/json' \
   -d '{"policy_id":"gd-archives-7d"}' "https://127.0.0.1:9200/_plugins/_ism/add/wazuh-archives-*" >/dev/null || true
+# Read-only indexer user for the Golden Dome connector (alerts + archives, read only). Idempotent.
+SEC=https://127.0.0.1:9200/_plugins/_security/api
+put() { curl -sk -u "$IDX_AUTH" -X PUT -H 'Content-Type: application/json' --fail-with-body --data-binary "$2" "$SEC/$1" >/dev/null; }
+put roles/gd_reader @/mnt/lab/wazuh/config/gd_reader_role.json
+# Password goes over stdin (@-), never argv.
+get GD_READER_PASSWORD | python3 -c 'import sys,json;print(json.dumps({"password":sys.stdin.read().strip(),"description":"Golden Dome connector (read only)"}))' \
+  | put internalusers/gd_reader @-
+put rolesmapping/gd_reader '{"users":["gd_reader"]}'
 echo "wazuh up: dashboard https://127.0.0.1:8443, indexer :9200, API :55000"

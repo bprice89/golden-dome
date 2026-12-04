@@ -106,3 +106,26 @@ def test_manager_config_stamp_current():
     h = hashlib.sha256(b"".join(open(f, "rb").read() for f in files)).hexdigest()
     stamp = vm("sudo cat /opt/gd/wazuh/config/.managerstamp", check=False).stdout.strip()
     assert stamp == h, f"stamp {stamp!r} != {h}: run make wazuh-up"
+
+
+def _as_reader(method: str, path: str, **kw):
+    from wazuh_client import INDEXER, _client, _env
+    e = _env()
+    with _client(auth=("gd_reader", e["GD_READER_PASSWORD"])) as c:
+        return c.request(method, f"{INDEXER}{path}", **kw)
+
+
+def test_gd_reader_can_search_alerts():
+    r = _as_reader("POST", "/wazuh-alerts-*/_search", json={"size": 1, "query": {"match_all": {}}})
+    assert r.status_code == 200, r.text[:300]
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("POST", "/wazuh-alerts-gdtest/_doc", {"x": 1}),
+    ("GET", "/_plugins/_security/api/internalusers", None),
+    ("POST", "/.opendistro_security/_search", {"size": 1}),
+    ("DELETE", "/wazuh-archives-gdtest-nonexistent", None),
+])
+def test_gd_reader_cannot_write_or_admin(method, path, body):
+    r = _as_reader(method, path, **({"json": body} if body else {}))
+    assert r.status_code == 403, (r.status_code, r.text[:300])

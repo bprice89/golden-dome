@@ -1,0 +1,6 @@
+{
+  "cluster_permissions": ["cluster_composite_ops_ro"],
+  "index_permissions": [
+    {"index_patterns": ["wazuh-alerts-*", "wazuh-archives-*"], "allowed_actions": ["read"]}
+  ]
+}
