@@ -77,6 +77,10 @@ def test_manager_does_not_route():
     subnet = json.loads(docker("network inspect gd-internal").stdout)[0]["IPAM"]["Config"][0]["Subnet"]
     redis_ip = _nets("gd-redis")["gd-internal"]
     ns = f"sudo nsenter -t {kali} -n"
+    # The manager itself must not forward, independent of Docker's iptables.
+    mns = f"sudo nsenter -t {_pid(MANAGER)} -n"
+    assert vm(f"{mns} cat /proc/sys/net/ipv4/ip_forward").stdout.strip() == "0"
+    assert vm(f"{mns} cat /proc/sys/net/ipv6/conf/all/forwarding").stdout.strip() == "0"
     vm(f"{ns} ip route add {subnet} via {mgr_ip}")
     try:
         route = vm(f"{ns} ip route get {redis_ip}").stdout

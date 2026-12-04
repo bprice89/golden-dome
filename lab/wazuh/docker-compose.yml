@@ -19,6 +19,9 @@ services:
     restart: always
     # Multi-homed so lab agents enroll over gd-internal; it must not forward between them.
     networks: [wazuh, gd-attacker, gd-dmz, gd-internal]
+    sysctls:
+      net.ipv4.ip_forward: 0
+      net.ipv6.conf.all.forwarding: 0
     ulimits:
       memlock: { soft: -1, hard: -1 }
       nofile: { soft: 655360, hard: 655360 }

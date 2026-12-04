@@ -48,6 +48,8 @@ fi
 
 systemctl enable --now docker auditd
 
-# Wazuh indexer (OpenSearch) needs this; persists across reboots.
-echo 'vm.max_map_count=262144' > /etc/sysctl.d/99-gd-wazuh.conf
-sysctl --system >/dev/null
+# Wazuh indexer (OpenSearch) needs vm.max_map_count >= 262144. Raise only; never lower.
+if [ "$(sysctl -n vm.max_map_count)" -lt 262144 ]; then
+  echo 'vm.max_map_count=262144' > /etc/sysctl.d/99-gd-wazuh.conf
+  sysctl --system >/dev/null
+fi
