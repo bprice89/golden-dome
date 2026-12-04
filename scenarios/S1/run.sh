@@ -16,6 +16,9 @@ OUT_DIR="$ROOT/runs/S1/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$OUT_DIR"
 STEPS="$OUT_DIR/steps.jsonl"
 : > "$STEPS"
+# Record gd-dvwa's address so this run is scored later against the IP it had now.
+limactl shell "$VM" -- sudo docker inspect -f '{{(index .NetworkSettings.Networks "gd-internal").IPAddress}}' gd-dvwa \
+  > "$OUT_DIR/dvwa_ip"
 
 vm_now() { limactl shell "$VM" -- date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
 marker() { limactl shell "$VM" -- openssl rand -hex 6; }

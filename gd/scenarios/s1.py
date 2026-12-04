@@ -50,6 +50,12 @@ def load_steps(run: Path) -> list[dict]:
     return [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines() if line.strip()]
 
 
+def load_dvwa_ip(run: Path) -> str | None:
+    """gd-dvwa's internal IP as recorded by run.sh at attack time (older runs didn't record it)."""
+    f = run / "dvwa_ip"
+    return f.read_text().strip() or None if f.exists() else None
+
+
 def _sub(value, marker: str, dvwa_ip: str):
     if isinstance(value, str):
         return value.replace("{marker}", marker).replace("{dvwa_ip}", dvwa_ip)

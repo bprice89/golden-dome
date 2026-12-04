@@ -1,0 +1,179 @@
+"""Mission control web app: GET-only JSON over a read-only DB role, plus static files. Localhost only."""
+import functools
+import json
+import statistics
+import time
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from gd.config import Settings
+from gd.connectors.wazuh import WazuhConnector
+from gd.mission import queries
+from gd.mission.lab import NODES, LabInspector, LabUnavailable
+from gd.scenarios import s1
+
+STATIC = Path(__file__).parent / "static"
+# Everything is served locally; no inline script, no remote assets, no framing.
+HEADERS = {"Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+           "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+
+
+def _default(v):
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    raise TypeError(type(v).__name__)
+
+
+def _json(data, status: int = 200) -> Response:
+    return Response(json.dumps(data, default=_default), status, media_type="application/json")
+
+
+def _error(e: Exception) -> Response:
+    # Show the failure in the panel; never stale data. Detail is short and may quote the dependency's message.
+    return _json({"error": type(e).__name__, "detail": str(e)[:200]}, 502)
+
+
+class _Headers:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def send_h(msg):
+            if msg["type"] == "http.response.start":
+                msg.setdefault("headers", [])
+                msg["headers"] += [(k.lower().encode(), v.encode()) for k, v in HEADERS.items()]
+            await send(msg)
+        await self.app(scope, receive, send_h if scope["type"] == "http" else send)
+
+
+def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: WazuhConnector | None = None,
+               runs_dir: Path | None = None) -> Starlette:
+    def db():
+        return psycopg.connect(settings.mission_dsn, row_factory=dict_row, autocommit=True,
+                               application_name="gd-mission", connect_timeout=3)
+
+    def route(path: str):
+        """GET-only route; any exception becomes a 502 JSON error for that panel only."""
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapped(request: Request) -> Response:
+                try:
+                    return fn(request)
+                except Exception as e:
+                    return _error(e)
+            return Route(path, wrapped, methods=["GET"])
+        return deco
+
+    cov_cache: dict = {}
+
+    def coverage_data(conn) -> dict:
+        """Latest S1 run scored with its own markers. Cached 15 s, failures too: a hung indexer must not
+        stack a new scoring pass on every poll."""
+        if time.monotonic() - cov_cache.get("t", -1e9) < 15:
+            if "e" in cov_cache:
+                raise cov_cache["e"]
+            return cov_cache["v"]
+        try:
+            v = _score_latest(conn)
+        except Exception as e:
+            cov_cache.clear()
+            cov_cache.update(t=time.monotonic(), e=e)
+            raise
+        cov_cache.clear()
+        cov_cache.update(t=time.monotonic(), v=v)
+        return v
+
+    def _score_latest(conn) -> dict:
+        empty = {"run": None, "incomplete": False, "steps": [], "caught": 0, "total": 0,
+                 "median_ttd_s": None, "median_ttt_s": None}
+        run = s1.latest_run(runs_dir or s1.RUNS_DIR)
+        if run is None:
+            return empty
+        steps_in, expected = s1.load_steps(run), s1.load_expected()
+        if {s["name"] for s in steps_in} != {s["name"] for s in expected["steps"]}:
+            # run.sh fills steps.jsonl step by step: in progress, or aborted. Not an error, not scorable.
+            return {**empty, "run": run.name, "incomplete": True}
+        dvwa_ip = s1.load_dvwa_ip(run) or lab.addresses()["gd-internal"]["gd-dvwa"]
+        steps = []
+        for r in s1.score(steps_in, expected, wazuh.search, dvwa_ip):
+            t = queries.first_ok_triage(conn, r.doc_id) if r.doc_id else None
+            steps.append({"name": r.name, "technique": r.technique, "host": r.host, "start": r.start,
+                          "detected": r.detected, "ttd_s": r.ttd_s,
+                          "ttt_s": (t - r.start).total_seconds() if t else None})
+
+        def med(k):
+            xs = [s[k] for s in steps if s[k] is not None]
+            return statistics.median(xs) if xs else None
+        return {**empty, "run": run.name, "steps": steps, "caught": sum(s["detected"] for s in steps),
+                "total": len(steps), "median_ttd_s": med("ttd_s"), "median_ttt_s": med("ttt_s")}
+
+    @route("/api/scoreboard")
+    def scoreboard(request):
+        with db() as c:
+            out = queries.scoreboard_db(c)
+            try:
+                cov = coverage_data(c)
+                out.update({k: cov[k] for k in ("run", "incomplete", "caught", "total", "median_ttd_s", "median_ttt_s")})
+            except Exception as e:  # DB numbers still show; the S1 tiles show the error
+                out["coverage_error"] = type(e).__name__
+            return _json(out)
+
+    @route("/api/coverage")
+    def coverage(request):
+        with db() as c:
+            return _json(coverage_data(c))
+
+    @route("/api/nodes")
+    def nodes(request):
+        ps = lab.ps()
+        with db() as c:
+            hot = queries.node_alerts(c)
+        return _json([{"name": n, "zone": z, "state": ps.get(n, {}).get("state", "unknown"),
+                       "status": ps.get(n, {}).get("status", ""), "alerts_15m": hot.get(n, 0)}
+                      for n, z in NODES.items()])
+
+    @route("/api/stream")
+    def stream(request):
+        after = request.query_params.get("after")
+        with db() as c:
+            return _json(queries.stream(c, int(after) if after and after.isascii() and after.isdigit() else None))
+
+    @route("/api/cases")
+    def cases(request):
+        with db() as c:
+            return _json(queries.cases(c))
+
+    @route("/api/case/{case_id:int}")
+    def case(request):
+        with db() as c:
+            d = queries.case(c, request.path_params["case_id"])
+        return _json(d) if d else _json({"error": "NotFound"}, 404)
+
+    @route("/api/step/{step_id:int}/prompt")
+    def step_prompt(request):
+        with db() as c:
+            d = queries.step_prompt(c, request.path_params["step_id"])
+        return _json(d) if d else _json({"error": "NotFound"}, 404)
+
+    @route("/api/paths")
+    def paths(request):
+        if lab is None:
+            raise LabUnavailable("no lab inspector configured")
+        ips = lab.ips()
+        with db() as c:
+            return _json(queries.attack_paths(c, ips, now=datetime.now(timezone.utc)))
+
+    routes = [scoreboard, coverage, nodes, stream, cases, case, step_prompt, paths,
+              Mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))]
+    return Starlette(routes=routes, middleware=[
+        Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]), Middleware(_Headers)])
