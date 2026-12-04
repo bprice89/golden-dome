@@ -45,16 +45,33 @@ sed -e "s|@API_USER@|$(get WAZUH_API_USER)|" -e "s|@API_PASSWORD@|$(get WAZUH_AP
   /mnt/lab/wazuh/config/wazuh.yml.tmpl > "$D/config/wazuh.yml"
 chown 1000:1000 "$D/config/wazuh.yml"
 
+# Fresh install = no manager container yet; its first start already reads the current config.
+docker inspect gd-wazuh-manager >/dev/null 2>&1 && had_manager=1 || had_manager=0
 $COMPOSE up -d
+new_manager=$((1 - had_manager))
 
 # The manager only reads its bind-mounted config at container creation, so recreate it when
 # those inputs change. Hash order: enable-archives.sh, gd_*.xml (sorted), wazuh_manager.conf.
 C=/mnt/lab/wazuh/config
 mstamp="$(cat $C/enable-archives.sh $(ls $C/gd_*.xml | LC_ALL=C sort) $C/wazuh_manager.conf | sha256sum | cut -d' ' -f1)"
 if [ "$(cat $D/config/.managerstamp 2>/dev/null)" != "$mstamp" ]; then
-  echo "manager config changed: recreating wazuh.manager"
-  $COMPOSE up -d --force-recreate --no-deps wazuh.manager
+  if [ "$had_manager" = 1 ]; then
+    echo "manager config changed: recreating wazuh.manager"
+    $COMPOSE up -d --force-recreate --no-deps wazuh.manager
+    new_manager=1
+  fi
   printf '%s' "$mstamp" > "$D/config/.managerstamp"
+fi
+# A new or recreated manager needs time before the API answers (bounded, 5 min).
+if [ "$new_manager" = 1 ]; then
+  AUTH="$(get WAZUH_API_USER):$(get WAZUH_API_PASSWORD)"
+  ok=0
+  for i in $(seq 1 60); do
+    tok="$(curl -sk -m 5 -u "$AUTH" -X POST "https://127.0.0.1:55000/security/user/authenticate?raw=true" 2>/dev/null || true)"
+    if [ -n "$tok" ] && curl -sk -m 5 -H "Authorization: Bearer $tok" https://127.0.0.1:55000/ 2>/dev/null | grep -q api_version; then ok=1; break; fi
+    sleep 5
+  done
+  [ "$ok" = 1 ] || { echo "wazuh manager API not ready after 5 min" >&2; exit 1; }
 fi
 
 # Wait (bounded, 10 min) for the indexer, then apply the 7-day archives policy.
