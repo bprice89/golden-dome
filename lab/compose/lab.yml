@@ -53,7 +53,10 @@ services:
     container_name: gd-cve
     networks: [attacker, dmz]
   ssh-box:
-    build: ./ssh-box
+    build:
+      context: ./ssh-box
+      args:
+        WAZUH_AGENT_APT_VERSION: ${WAZUH_AGENT_APT_VERSION}
     container_name: gd-ssh
     hostname: gd-ssh
     networks: [internal]

@@ -151,7 +151,7 @@ def test_targets_weak_by_design():
     r = docker("exec gd-dvwa redis-cli -h gd-redis PING")
     assert r.stdout.strip() == "PONG"
     r = docker("exec gd-dvwa sshpass -p labuser ssh -o StrictHostKeyChecking=no "
-               "-o ConnectTimeout=5 labuser@gd-ssh whoami")
+               "-o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 labuser@gd-ssh whoami")
     assert r.stdout.strip() == "labuser", r.stderr
 
 

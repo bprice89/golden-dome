@@ -16,6 +16,9 @@ ZEEK = "/opt/zeek/logs/current/conn.log"
 AUDIT = "/var/log/audit/audit.log"
 # gd-juice is distroless (no sh), so the shell trigger runs in gd-dvwa.
 SHELL_TARGET = "gd-dvwa"
+SSH_AGENT = "gd-ssh"
+SSH_OPTS = ("-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            "-o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=5")
 LAB_COMPOSE = ("sudo docker compose -p gdlab --env-file /mnt/lab/versions.env "
                "-f /mnt/lab/compose/lab.yml up -d --wait")
 
@@ -65,6 +68,36 @@ def _wait_suricata(marker: str, since: str):
         {"term": {"data.alert.signature_id": 9000001}}))
 
 
+def _agent(name: str) -> dict | None:
+    items = wazuh_api(f"/agents?name={name}")["data"]["affected_items"]
+    return items[0] if items else None
+
+
+def _wait_agent_active(name: str, timeout_s: int = 180, not_id: str | None = None) -> dict:
+    """Bounded wait (polls every 10s) for an active agent, optionally with a new agent id."""
+    deadline = time.monotonic() + timeout_s
+    a = None
+    while time.monotonic() < deadline:
+        a = _agent(name)
+        if a and a["status"] == "active" and a["id"] != not_id:
+            return a
+        time.sleep(10)
+    pytest.fail(f"agent {name} not active (id != {not_id}) after {timeout_s}s: {a}")
+
+
+def _ssh_from_dvwa(user: str, password: str, cmd: str = "true") -> subprocess.CompletedProcess:
+    # check=False: a failed login (exit 5) is the expected result in the failure test.
+    return vm(f"sudo docker exec gd-dvwa sshpass -p {password} ssh {SSH_OPTS} {user}@gd-ssh {cmd}", check=False)
+
+
+def _wait_ssh_alert(since: str, *must: dict, timeout_s: int = 180):
+    return wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
+        {"match_phrase": {"agent.name": SSH_AGENT}},
+        {"range": {"@timestamp": {"gte": since}}},
+        *must,
+    ]}}, timeout_s=timeout_s)
+
+
 def test_vm_agent_active():
     items = wazuh_api(f"/agents?name={AGENT}")["data"]["affected_items"]
     assert items and items[0]["status"] == "active", items
@@ -102,6 +135,39 @@ def test_auditd_execve_in_container():
     # exe is the container-side binary; the docker CLI's own execve has exe=/usr/bin/docker.
     wait_for_doc("wazuh-archives-*", _q(AUDIT, since, {"match_phrase": {"data.audit.exe": "/usr/bin/echo"}},
                                         {"match_phrase": {"full_log": marker}}))
+
+
+def test_ssh_agent_active():
+    _wait_agent_active(SSH_AGENT, timeout_s=120)
+
+
+def test_ssh_auth_failures_alert():
+    user, since = f"gdtest-{uuid.uuid4().hex[:8]}", _now()
+    for _ in range(5):
+        r = _ssh_from_dvwa(user, "wrong")
+        assert r.returncode == 5, r  # sshpass 5 = wrong password; 127/255 = no tool/no connection
+    _wait_ssh_alert(since, {"match_phrase": {"rule.groups": "authentication_failed"}},
+                    {"match_phrase": {"full_log": user}})
+
+
+def test_ssh_login_success_alert():
+    since = _now()
+    r = _ssh_from_dvwa("labuser", "labuser", "whoami")
+    assert r.returncode == 0 and r.stdout.strip() == "labuser", r
+    dvwa_ip = _nets("gd-dvwa")["gd-internal"]
+    # 5715 is the sshd success rule; right after failures 40112 ("failures then success") replaces it
+    # on the same event. Both carry the Accepted line, which pins user and source.
+    _wait_ssh_alert(since, {"terms": {"rule.id": ["5715", "40112"]}},
+                    {"match_phrase": {"full_log": f"Accepted password for labuser from {dvwa_ip}"}})
+
+
+@pytest.mark.slow
+def test_ssh_agent_reenrolls_after_recreate():
+    old = _wait_agent_active(SSH_AGENT, timeout_s=120)
+    r = vm(LAB_COMPOSE + " --force-recreate ssh-box")
+    assert r.returncode == 0, r
+    # A new agent id proves a fresh enrollment replaced the old registration.
+    _wait_agent_active(SSH_AGENT, timeout_s=300, not_id=old["id"])
 
 
 @pytest.mark.slow
