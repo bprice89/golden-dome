@@ -32,3 +32,12 @@ def test_control_and_odd_chars_escaped():
     out = render_data_block(1, {"message": "a\x00b\x1b[31m‮c\ud800"}, nonce="n")
     body = out.splitlines()[1]
     assert "\x00" not in body and "\x1b" not in body and "‮" not in body
+
+
+def test_field_cap_applies_after_escaping():
+    # Non-ASCII expands ~6-12x under ensure_ascii; the cap must bound what the model actually reads.
+    import json
+    out = render_data_block(1, {"message": "\U0001F600" * 5000, "user": "é" * 5000}, nonce="n")
+    for k, v in json.loads(out.splitlines()[1]).items():
+        kept = v.split("…[truncated")[0]
+        assert 2000 - 12 < len(json.dumps(kept)[1:-1]) <= 2000, k

@@ -70,3 +70,16 @@ def test_missing_fields_do_not_raise():
 def test_wazuh_manager_ip_is_not_subject():
     s = SETTINGS.model_copy(update={"infra_ips": ["172.19.0.4"]})
     assert ("ip", "172.19.0.4") not in subject_entities(load("suricata_selftest"), s)
+
+
+def test_live_config_excludes_wazuh_manager():
+    # The manager reports its own alerts as agent "wazuh.manager"; it is infra, never a case subject.
+    from gd.config import load_settings
+    f = wazuh_to_finding("id", dict(_doc(3), agent={"name": "wazuh.manager"}))
+    assert subject_entities(f, load_settings()) == []
+
+
+def test_recreated_infra_container_is_still_infra():
+    d = json.loads((FIX / "falco_shell.json").read_text())["_source"]
+    d["data"]["output_fields"]["container"]["name"] = "652d995c5a44_gd-wazuh-manager"
+    assert subject_entities(wazuh_to_finding("id", d), SETTINGS) == []

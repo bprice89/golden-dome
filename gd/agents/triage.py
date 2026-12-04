@@ -33,20 +33,28 @@ def _step(conn, case_id, job_id, status, alert_ids, model, output=None, res: LLM
          res.input_tokens if res else 0, res.output_tokens if res else 0))
 
 
-def _prompt(case: dict, alerts: list[dict], total: int, nonce: str) -> str:
-    head = (f"Case {case['id']}: rule severity_id {case['severity_id']} (1-5), {total} alerts.\n"
-            f"Data blocks in this request carry nonce=\"{nonce}\".\n")
-    if total > len(alerts):
-        head += f"{total - len(alerts)} older alerts omitted; the newest {len(alerts)} follow.\n"
+def _prompt(case: dict, alerts: list[dict], total: int, nonce: str, max_chars: int) -> tuple[str, list[int]]:
+    """Prompt with the newest alerts that fit in max_chars; returns it and the alert ids it shows."""
     blocks = []
-    for a in alerts:
+    for a in reversed(alerts):  # newest first, so the cap drops the oldest
         f = a["finding"]
-        blocks.append(render_data_block(a["id"], {
+        blocks.append((a["id"], render_data_block(a["id"], {
             "time": a["time"].isoformat(), "severity_id": a["severity_id"], "rule": f"{a['rule_id']} {a['title']}",
             "attacks": a["attacks"], "observer": f.get("observer"), "container": f.get("container"),
             "src_ip": f.get("src_ip"), "dst_ip": f.get("dst_ip"), "user": f.get("user"),
-            "message": f.get("message", ""), "injection_flags": a["injection_flags"]}, nonce=nonce))
-    return head + "\n".join(blocks)
+            "message": f.get("message", ""), "injection_flags": a["injection_flags"]}, nonce=nonce)))
+    kept, size = [], 300  # 300: room for the header
+    for aid, b in blocks:
+        if kept and size + len(b) + 1 > max_chars:
+            break
+        kept.append((aid, b))
+        size += len(b) + 1
+    kept.reverse()
+    head = (f"Case {case['id']}: rule severity_id {case['severity_id']} (1-5), {total} alerts.\n"
+            f"Data blocks in this request carry nonce=\"{nonce}\".\n")
+    if total > len(kept):
+        head += f"{total - len(kept)} older alerts omitted; the newest {len(kept)} follow.\n"
+    return head + "\n".join(b for _, b in kept), [aid for aid, _ in kept]
 
 
 def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings: Settings,
@@ -59,7 +67,7 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
     alerts = list(conn.execute(
         "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
         "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, MAX_ALERTS)))[::-1]
-    shown = [a["id"] for a in alerts]
+    prompt, shown = _prompt(case, alerts, len(case_alert_ids), secrets.token_hex(12), settings.max_prompt_chars)
 
     spent = conn.execute("SELECT coalesce(sum(input_tokens + output_tokens), 0) AS n FROM agent_steps "
                          "WHERE case_id = %s AND agent = 'triage'", (case_id,)).fetchone()["n"]
@@ -68,13 +76,15 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         audit.append(conn, "triage", "triage.budget_exceeded", {"case_id": case_id, "spent": spent})
         return None
 
-    res = llm.complete_json(SYSTEM, _prompt(case, alerts, len(case_alert_ids), secrets.token_hex(12)),
-                            TriageNote.model_json_schema())
+    res = llm.complete_json(SYSTEM, prompt, TriageNote.model_json_schema())
     try:
+        if res.input_tokens + res.output_tokens >= settings.ollama_num_ctx:
+            raise ValueError(f"run filled the context window ({res.input_tokens}+{res.output_tokens} tokens); "
+                             "the front of the prompt may be lost")
         note = TriageNote.model_validate(res.data)
-        foreign = set(note.cited_alert_ids) - case_alert_ids
+        foreign = set(note.cited_alert_ids) - set(shown)
         if foreign:
-            raise ValueError(f"cites alerts outside the case: {sorted(foreign)}")
+            raise ValueError(f"cites alerts not shown to the model: {sorted(foreign)}")
     except (ValidationError, ValueError) as e:
         _step(conn, case_id, job_id, "rejected", shown, res.model, {"error": str(e)[:1000], "raw": res.data}, res)
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
@@ -89,5 +99,5 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
 
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):
-    llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model)
+    llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx)
     return lambda conn, job: triage_case(conn, job.case_id, llm, settings, job_id=job.id)

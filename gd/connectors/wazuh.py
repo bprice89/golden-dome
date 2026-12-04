@@ -1,4 +1,5 @@
 """Pull Wazuh alerts from the indexer (read-only user)."""
+import logging
 import warnings
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
@@ -6,6 +7,8 @@ from typing import Iterator
 import httpx
 
 from gd.ocsf import Finding, wazuh_to_finding
+
+log = logging.getLogger("gd")
 
 
 def _iso(t: datetime) -> str:
@@ -37,7 +40,14 @@ class WazuhConnector:
             r.raise_for_status()
             hits = r.json()["hits"]["hits"]
             for h in hits:
-                yield wazuh_to_finding(h["_id"], h["_source"]), h["_source"]
+                try:
+                    f = wazuh_to_finding(h["_id"], h["_source"])
+                except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError) as e:
+                    # One odd doc (schema drift or attacker-shaped) must not stall every later poll.
+                    # Log the error class only: its message can quote the document.
+                    log.warning("skipping unmappable doc %s: %s", h.get("_id"), type(e).__name__)
+                    continue
+                yield f, h["_source"]
             if len(hits) < self.page:
                 return
             body["search_after"] = hits[-1]["sort"]

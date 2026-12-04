@@ -12,14 +12,14 @@ class FakeLLM:
     model = "fake"
 
     def __init__(self, data=None, exc=None):
-        self.data, self.exc, self.calls = data, exc, []
+        self.data, self.exc, self.calls, self.input_tokens = data, exc, [], 100
 
     def complete_json(self, system, user, schema):
         self.calls.append((system, user, schema))
         if self.exc:
             raise self.exc
         data = self.data(user) if callable(self.data) else self.data
-        return LLMResult(data=data, input_tokens=100, output_tokens=20, model="fake")
+        return LLMResult(data=data, input_tokens=self.input_tokens, output_tokens=20, model="fake")
 
 
 def note(ids, verdict="suspicious"):
@@ -98,3 +98,58 @@ def test_llm_transport_error_propagates(conn, settings):
     case_id, _ = make_case(conn, settings)
     with pytest.raises(ConnectionError):
         triage_case(conn, case_id, FakeLLM(exc=ConnectionError("ollama down")), settings)
+
+
+def test_rejects_citing_alerts_not_shown(conn, settings):
+    # Only the newest 20 are in the prompt; citing an older one is citing something the model never saw.
+    case_id, ids = make_case(conn, settings, n=21)
+    assert triage_case(conn, case_id, FakeLLM(note([ids[0]])), settings) is None
+    assert step(conn)["status"] == "rejected"
+
+
+def test_context_overflow_rejected(conn, settings):
+    # The runtime may silently drop the front of an over-long prompt (system rules, nonce); don't trust it.
+    case_id, ids = make_case(conn, settings)
+    llm = FakeLLM(note(ids))
+    llm.input_tokens = settings.ollama_num_ctx
+    assert triage_case(conn, case_id, llm, settings) is None
+    s = step(conn)
+    assert s["status"] == "rejected" and "context" in s["output"]["error"]
+
+
+def test_prompt_size_capped_keeps_newest(conn, settings):
+    big = [(falco("gd-dvwa", i * 0.1, message="\U0001F600" * 5000), {}) for i in range(20)]
+    ids = ingest_findings(conn, big, settings)
+    case_id = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    llm = FakeLLM(lambda user: note([ids[-1]]))
+    triage_case(conn, case_id, llm, settings)
+    user = llm.calls[0][1]
+    assert len(user) <= settings.max_prompt_chars
+    assert f'<alert_data id="{ids[-1]}"' in user and f'<alert_data id="{ids[0]}"' not in user
+
+
+def test_ollama_sets_context_window():
+    import httpx
+    import json as _json
+    from gd.agents.llm import OllamaLLM
+    sent = []
+
+    def handler(req):
+        sent.append(_json.loads(req.content))
+        return httpx.Response(200, json={"message": {"content": "{}"}, "prompt_eval_count": 1, "eval_count": 1})
+    llm = OllamaLLM("http://x", "m", num_ctx=16384, transport=httpx.MockTransport(handler))
+    llm.complete_json("s", "u", {})
+    assert sent[0]["options"]["num_ctx"] == 16384
+
+
+def test_context_overflow_counts_output_tokens(conn, settings):
+    case_id, ids = make_case(conn, settings)
+    llm = FakeLLM(note(ids))
+    llm.input_tokens = settings.ollama_num_ctx - 10  # + 20 output tokens crosses the window
+    assert triage_case(conn, case_id, llm, settings) is None
+    assert step(conn)["status"] == "rejected"
+
+
+def test_prompt_cap_fits_context_for_escape_heavy_text(settings):
+    # Measured on qwen3:8b: escape-heavy text runs ~0.78 tokens/char. Leave room for system + output.
+    assert settings.max_prompt_chars * 0.8 + 2000 <= settings.ollama_num_ctx

@@ -22,8 +22,12 @@ def enqueue(conn: psycopg.Connection, kind: str, case_id: int, not_before: datet
     return row["id"] if row else None
 
 
-def claim(conn: psycopg.Connection, kinds: list[str], lease_s: int = 300) -> Job | None:
-    """Take one due job (pending, or running with an expired lease)."""
+def claim(conn: psycopg.Connection, kinds: list[str], lease_s: int = 300, max_attempts: int = 3) -> Job | None:
+    """Take one due job (pending, or running with an expired lease). A job whose lease keeps
+    expiring (it kills its worker) goes dead after max_attempts instead of looping forever."""
+    conn.execute("UPDATE jobs SET status = 'dead', locked_until = NULL, last_error = 'lease expired' "
+                 "WHERE kind = ANY(%s) AND status = 'running' AND locked_until < now() AND attempts >= %s",
+                 (kinds, max_attempts))
     row = conn.execute(
         """
         UPDATE jobs SET status = 'running', attempts = attempts + 1,
@@ -51,7 +55,11 @@ def fail(conn: psycopg.Connection, job_id: int, err: str, max_attempts: int = 3)
     pending = conn.execute("SELECT 1 FROM jobs WHERE kind = %s AND case_id = %s AND status = 'pending'",
                            (j["kind"], j["case_id"])).fetchone()
     status = "dead" if j["attempts"] >= max_attempts else ("done" if pending else "pending")
-    conn.execute(
-        "UPDATE jobs SET status = %s, last_error = %s, locked_until = NULL, "
-        "not_before = now() + make_interval(secs => 30 * attempts) WHERE id = %s",
-        (status, err[:2000], job_id))
+    sql = ("UPDATE jobs SET status = %s, last_error = %s, locked_until = NULL, "
+           "not_before = now() + make_interval(secs => 30 * attempts) WHERE id = %s")
+    try:
+        with conn.transaction():  # savepoint
+            conn.execute(sql, (status, err[:2000], job_id))
+    except psycopg.errors.UniqueViolation:
+        # A pending sibling committed after our check: it supersedes this retry.
+        conn.execute(sql, ("done", err[:2000], job_id))

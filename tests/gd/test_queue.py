@@ -85,3 +85,45 @@ def test_fail_superseded_by_newer_pending(conn):
     queue.fail(conn, j.id, "boom")
     conn.commit()
     assert {r["status"] for r in conn.execute("SELECT status FROM jobs")} == {"done", "pending"}
+
+
+def test_expired_lease_reclaims_stop_at_max_attempts(conn):
+    # A job that keeps killing its worker must not be retried forever.
+    c = new_case(conn)
+    queue.enqueue(conn, "triage", c)
+    conn.commit()
+    for i in range(3):
+        assert queue.claim(conn, ["triage"]) is not None, i
+        conn.execute("UPDATE jobs SET locked_until = now() - interval '1 second'")
+        conn.commit()
+    assert queue.claim(conn, ["triage"]) is None
+    conn.commit()
+    assert conn.execute("SELECT status FROM jobs").fetchone()["status"] == "dead"
+
+
+def test_fail_races_with_uncommitted_enqueue(conn, settings):
+    # fail() can't see a pending sibling another transaction hasn't committed yet; it must not crash.
+    import threading
+    c = new_case(conn)
+    queue.enqueue(conn, "triage", c)
+    conn.commit()
+    j = queue.claim(conn, ["triage"])
+    conn.commit()
+    other = connect(settings)
+    queue.enqueue(other, "triage", c)  # uncommitted pending job for the same case
+    errs = []
+
+    def do_fail():
+        try:
+            queue.fail(conn, j.id, "boom")
+            conn.commit()
+        except Exception as e:
+            errs.append(e)
+    t = threading.Thread(target=do_fail)
+    t.start()
+    time.sleep(0.5)
+    other.commit()
+    t.join(5)
+    other.close()
+    assert not errs, errs
+    assert {r["status"] for r in conn.execute("SELECT status FROM jobs")} == {"done", "pending"}

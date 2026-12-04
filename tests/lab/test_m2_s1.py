@@ -13,7 +13,7 @@ from conftest import vm
 from gd.config import load_settings
 from gd.orchestrator import default_handlers, run_poller, run_worker
 from gd.store import audit
-from gd.store.db import connect, migrate
+from gd.store.db import connect, ensure_database, migrate
 from test_isolation import _nets
 from test_s1 import EXPECTED, INDEX, ROOT, RUN_SCRIPT, _build_query, _latest_run
 
@@ -41,9 +41,12 @@ def _wait(pred, timeout_s: float, what: str):
     pytest.fail(f"timed out after {timeout_s}s waiting for {what}")
 
 
-def test_s1_grouped_and_triaged():
+def test_s1_grouped_and_triaged(monkeypatch):
+    monkeypatch.setenv("GD_PG_DB", "gd_s1_test")  # own DB: it truncates, and may run alongside unit tests
     s = load_settings()
+    ensure_database(s)
     conn = connect(s)
+    assert conn.execute("SELECT current_database() AS d").fetchone()["d"] == "gd_s1_test"
     migrate(conn)
     conn.execute("TRUNCATE alerts, entities, alert_entities, cases, case_alerts, jobs, agent_steps, audit_log, "
                  "connector_state RESTART IDENTITY CASCADE")

@@ -1,7 +1,9 @@
 """Settings: non-secret values from core/gd.toml, secrets from the repo .env."""
+import os
 import tomllib
 from pathlib import Path
 
+from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +19,8 @@ class Settings(BaseModel):
     group_window_s: int = 1800
     retriage_cooldown_s: int = 60
     case_token_budget: int = 30000
+    ollama_num_ctx: int = 16384     # explicit: the runtime default may silently truncate the prompt
+    max_prompt_chars: int = 16000   # escape-heavy text measured ~0.78 tokens/char on qwen3:8b
     initial_lookback_s: int = 3600  # first poll on an empty store
     sensor_agents: list[str]
     infra_container_globs: list[str]
@@ -36,7 +40,9 @@ def load_settings(root: Path = ROOT) -> Settings:
     env = _read_env(root / ".env")
     cfg = tomllib.loads((root / "core" / "gd.toml").read_text())
     return Settings(
-        pg_dsn=f"postgresql://gd:{env['GD_PG_PASSWORD']}@127.0.0.1:5433/gd",
+        # GD_PG_DB lets tests use their own database; they truncate everything.
+        pg_dsn=make_conninfo(host="127.0.0.1", port=5433, user="gd", password=env["GD_PG_PASSWORD"],
+                             dbname=os.environ.get("GD_PG_DB", "gd")),
         indexer_user="gd_reader",
         indexer_password=env.get("GD_READER_PASSWORD", ""),
         **cfg,

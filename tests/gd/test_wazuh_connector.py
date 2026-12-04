@@ -60,3 +60,28 @@ def test_yields_finding_and_raw():
 def test_auth_failure_raises():
     with pytest.raises(httpx.HTTPStatusError):
         list(connector([], [], status=401).poll_alerts(SINCE))
+
+
+def test_unmappable_doc_skipped():
+    bad = {"_id": "bad", "_source": {"rule": {"level": "high"}}, "sort": ["x", "bad"]}
+    out = [f.uid for f, _ in connector([[bad, hit(2)]], []).poll_alerts(SINCE)]
+    assert out == ["doc2"]
+
+
+@pytest.mark.parametrize("name,want", [("gd-ssh", "gd-ssh"), ("3434f951558e_gd-ssh", "gd-ssh"),
+                                       ("null", None), ("host", None), ("", None)])
+def test_container_name_normalized(name, want):
+    src = json.loads(json.dumps(FIX["_source"]))
+    src["data"]["output_fields"]["container"]["name"] = name
+    from gd.ocsf import wazuh_to_finding
+    assert wazuh_to_finding("d", src).container == want
+
+
+def test_overflowing_level_skipped():
+    # 1e400 parses to inf; int(inf) raises OverflowError, which must not escape the poll.
+    body = json.dumps({"hits": {"hits": [hit(2)]}}).replace(
+        '"hits": [', '"hits": [{"_id": "bad", "_source": {"@timestamp": "2026-12-04T10:00:00Z", '
+                     '"rule": {"level": 1e400}}, "sort": ["x", "bad"]}, ', 1)
+    t = httpx.MockTransport(lambda req: httpx.Response(200, content=body.encode()))
+    out = [f.uid for f, _ in WazuhConnector("https://idx", "u", "p", transport=t).poll_alerts(SINCE)]
+    assert out == ["doc2"]

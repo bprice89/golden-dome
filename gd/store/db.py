@@ -3,6 +3,8 @@ import sys
 from pathlib import Path
 
 import psycopg
+import psycopg.conninfo
+import psycopg.sql
 from psycopg.rows import dict_row
 
 from gd.config import Settings, load_settings
@@ -10,8 +12,16 @@ from gd.config import Settings, load_settings
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
-def connect(settings: Settings) -> psycopg.Connection:
-    return psycopg.connect(settings.pg_dsn, row_factory=dict_row, autocommit=False)
+def connect(settings: Settings, app: str = "gd") -> psycopg.Connection:
+    return psycopg.connect(settings.pg_dsn, row_factory=dict_row, autocommit=False, application_name=app)
+
+
+def ensure_database(settings: Settings) -> None:
+    """Create the settings' database if missing (connects to the default `gd` db to do it)."""
+    name = psycopg.conninfo.conninfo_to_dict(settings.pg_dsn)["dbname"]
+    with psycopg.connect(psycopg.conninfo.make_conninfo(settings.pg_dsn, dbname="gd"), autocommit=True) as c:
+        if not c.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
+            c.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(name)))
 
 
 def migrate(conn: psycopg.Connection) -> list[str]:

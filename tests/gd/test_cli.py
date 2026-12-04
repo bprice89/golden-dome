@@ -36,3 +36,31 @@ def test_case_detail(conn, settings, capsys):
 
 def test_unknown_case(conn, settings, capsys):
     assert cli.main(["case", "999"]) == 1
+
+
+def test_cases_flags_alerts_newer_than_triage(conn, settings, capsys):
+    # A verdict that predates the newest alerts must not look current.
+    seed(conn, settings)
+    ingest_findings(conn, [(falco("gd-dvwa", 2), {})], settings)
+    conn.commit()
+    cli.main(["cases"])
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.lstrip().startswith("1 "))
+    assert "+1 new" in line, line
+    cli.main(["case", "1"])
+    assert "1 alert(s) newer than this suggestion" in capsys.readouterr().out
+
+
+def test_fully_triaged_case_not_flagged(conn, settings, capsys):
+    seed(conn, settings)
+    cli.main(["cases"])
+    assert " new" not in capsys.readouterr().out
+
+
+def test_late_old_alert_beyond_shown_window_not_flagged_forever(conn, settings, capsys):
+    # >20 alerts; a late-indexed alert older than everything shown is not "new" to the verdict.
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 10 + i * 0.1), {}) for i in range(21)], settings)
+    triage_case(conn, 1, FakeLLM(note([ids[-1]])), settings)
+    ingest_findings(conn, [(falco("gd-dvwa", 5), {})], settings)
+    conn.commit()
+    cli.main(["cases"])
+    assert " new" not in capsys.readouterr().out

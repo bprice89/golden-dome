@@ -18,10 +18,23 @@ log = logging.getLogger("gd")
 Handler = Callable[[psycopg.Connection, queue.Job], None]
 
 
+def _with_reconnect(settings: Settings, stop: threading.Event, what: str,
+                    body: Callable[[psycopg.Connection], None], retry_s: float = 2) -> None:
+    """Run body(conn) until stop; on any error (e.g. Postgres restarted) log, reconnect and carry on."""
+    while not stop.is_set():
+        try:
+            with connect(settings, app=f"gd-{what}") as conn:
+                body(conn)
+        except Exception:
+            log.exception("%s: lost its database connection or crashed; reconnecting", what)
+            stop.wait(retry_s)
+
+
 def run_poller(settings: Settings, stop: threading.Event, connector: AlertConnector | None = None,
                interval_s: float = 15) -> None:
     connector = connector or WazuhConnector(settings.indexer_url, settings.indexer_user, settings.indexer_password)
-    with connect(settings) as conn:
+
+    def loop(conn: psycopg.Connection) -> None:
         while not stop.is_set():
             try:
                 row = conn.execute("SELECT cursor_ts FROM connector_state WHERE name = %s",
@@ -33,14 +46,17 @@ def run_poller(settings: Settings, stop: threading.Event, connector: AlertConnec
                 if new:
                     log.info("ingested %d alerts", len(new))
             except Exception:
+                if conn.broken:
+                    raise  # connection gone: reconnect
                 conn.rollback()
                 log.exception("poll failed")
             stop.wait(interval_s)
+    _with_reconnect(settings, stop, "poller", loop)
 
 
 def run_worker(settings: Settings, handlers: dict[str, Handler], stop: threading.Event,
                idle_s: float = 2) -> None:
-    with connect(settings) as conn:
+    def loop(conn: psycopg.Connection) -> None:
         while not stop.is_set():
             job = queue.claim(conn, list(handlers)) if handlers else None
             conn.commit()  # the claim (and its lease) is durable before work starts
@@ -52,10 +68,13 @@ def run_worker(settings: Settings, handlers: dict[str, Handler], stop: threading
                 queue.complete(conn, job.id)
                 conn.commit()
             except Exception as e:
+                if conn.broken:
+                    raise  # connection gone: the lease expires and the job is reclaimed
                 conn.rollback()
                 log.exception("job %s failed", job.id)
                 queue.fail(conn, job.id, repr(e))
                 conn.commit()
+    _with_reconnect(settings, stop, "worker", loop)
 
 
 def default_handlers(settings: Settings) -> dict[str, Handler]:

@@ -1,4 +1,5 @@
 """Wazuh alert -> OCSF Detection Finding (class 2004), plus the entities a case groups on."""
+import re
 from datetime import datetime
 from fnmatch import fnmatch
 from typing import Literal
@@ -36,6 +37,16 @@ def _get(d: dict, path: str):
     return d
 
 
+_RECREATED = re.compile(r"^[0-9a-f]{12}_")  # docker renames the old container <id>_<name> during recreate
+
+
+def _container(v) -> str | None:
+    """One name per machine; Falco's placeholders for 'no container' become None."""
+    if not isinstance(v, str) or v in ("", "null", "host"):
+        return None
+    return _RECREATED.sub("", v, count=1)
+
+
 def _severity(level: int) -> int:
     return next(s for hi, s in _SEVERITY if level <= hi) if level <= 15 else 5
 
@@ -55,7 +66,7 @@ def wazuh_to_finding(doc_id: str, src: dict) -> Finding:
         observer_ip=_get(src, "agent.ip"),
         src_ip=data.get("src_ip") or data.get("srcip"),
         dst_ip=data.get("dest_ip") or data.get("dstip"),
-        container=_get(data, "output_fields.container.name"),
+        container=_container(_get(data, "output_fields.container.name")),
         # Auth events only: Falco's user is almost always root and would glue every case together.
         user=data.get("dstuser") or data.get("srcuser"),
         message=str(message),

@@ -1,7 +1,7 @@
 """Append-only, hash-chained audit log. Any edited or deleted row breaks the chain."""
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 import psycopg
 
@@ -10,7 +10,8 @@ _LOCK = 4242  # serializes appends so prev_hash is always the true tail
 
 
 def _canonical(ts: datetime, actor: str, action: str, payload: dict) -> str:
-    return json.dumps({"ts": ts.isoformat(), "actor": actor, "action": action, "payload": payload},
+    # UTC so the hash doesn't depend on the session TimeZone that read the row.
+    return json.dumps({"ts": ts.astimezone(timezone.utc).isoformat(), "actor": actor, "action": action, "payload": payload},
                       sort_keys=True, separators=(",", ":"), default=str)
 
 
