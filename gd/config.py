@@ -17,6 +17,7 @@ class Settings(BaseModel):
     group_window_s: int = 1800
     retriage_cooldown_s: int = 60
     case_token_budget: int = 30000
+    initial_lookback_s: int = 3600  # first poll on an empty store
     sensor_agents: list[str]
     infra_container_globs: list[str]
     infra_ips: list[str] = []  # e.g. the Wazuh manager's lab-network addresses

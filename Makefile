@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -74,3 +74,7 @@ test-unit:
 # Needs `make core-up` (and Ollama for llm-marked tests).
 test-core:
 	uv run pytest tests/gd -m "not lab"
+
+# Poller + worker on the Mac; Ctrl-C stops both.
+gd-run:
+	uv run python -m gd.orchestrator
