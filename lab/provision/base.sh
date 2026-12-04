@@ -47,3 +47,7 @@ if [ "$(cat /etc/docker/daemon.json 2>/dev/null)" != "$DAEMON_JSON" ]; then
 fi
 
 systemctl enable --now docker auditd
+
+# Wazuh indexer (OpenSearch) needs this; persists across reboots.
+echo 'vm.max_map_count=262144' > /etc/sysctl.d/99-gd-wazuh.conf
+sysctl --system >/dev/null

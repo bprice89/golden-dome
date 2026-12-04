@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Runs in the VM as root: `make wazuh-up` pipes the repo .env on stdin.
+# Renders runtime config under /opt/gd/wazuh, starts Wazuh, applies the archives ISM policy.
+set -euo pipefail
+. /mnt/lab/versions.env
+D=/opt/gd/wazuh
+COMPOSE="docker compose -p gdwazuh --env-file /mnt/lab/versions.env --env-file $D/.env -f /mnt/lab/wazuh/docker-compose.yml"
+
+for n in gd-attacker gd-dmz gd-internal; do
+  docker network inspect "$n" >/dev/null 2>&1 || { echo "lab is not up (no $n network): run 'make lab-up' first" >&2; exit 1; }
+done
+
+umask 077
+install -d -m 0755 "$D" "$D/config"
+cat > "$D/.env.new"
+for k in WAZUH_INDEXER_USER WAZUH_INDEXER_PASSWORD WAZUH_API_USER WAZUH_API_PASSWORD WAZUH_DASHBOARD_PASSWORD; do
+  grep -q "^$k=." "$D/.env.new" || { echo "missing $k in .env" >&2; rm -f "$D/.env.new"; exit 1; }
+done
+mv "$D/.env.new" "$D/.env"
+get() { grep "^$1=" "$D/.env" | head -1 | cut -d= -f2-; }
+
+bash /mnt/lab/wazuh/gen-certs.sh
+
+# Indexer users: bcrypt hashes of the .env passwords. Re-hash only when they change.
+stamp="$(printf '%s%s' "$(get WAZUH_INDEXER_PASSWORD)" "$(get WAZUH_DASHBOARD_PASSWORD)" | sha256sum | cut -d' ' -f1)"
+if [ "$(cat $D/config/.pwstamp 2>/dev/null)" != "$stamp" ]; then
+  hash() {
+    docker run --rm --entrypoint bash "$WAZUH_INDEXER_IMAGE" -c \
+      'JAVA_HOME=/usr/share/wazuh-indexer/jdk bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/hash.sh -p "$1"' _ "$1" | tail -1
+  }
+  python3 - /mnt/lab/wazuh/config/internal_users.yml.tmpl "$D/config/internal_users.yml" \
+      "$(hash "$(get WAZUH_INDEXER_PASSWORD)")" "$(hash "$(get WAZUH_DASHBOARD_PASSWORD)")" <<'PY'
+import re, sys
+src, dst, admin, kibana = sys.argv[1:]
+t = open(src).read()
+for user, h in (("admin", admin), ("kibanaserver", kibana)):
+    t, n = re.subn(rf'(^{user}:\n  hash: )"[^"]*"', lambda m: m.group(1) + '"' + h + '"', t, flags=re.M)
+    assert n == 1, user
+open(dst, "w").write(t)
+PY
+  printf '%s' "$stamp" > "$D/config/.pwstamp"
+fi
+chown 1000:1000 "$D/config/internal_users.yml"
+sed -e "s|@API_USER@|$(get WAZUH_API_USER)|" -e "s|@API_PASSWORD@|$(get WAZUH_API_PASSWORD)|" \
+  /mnt/lab/wazuh/config/wazuh.yml.tmpl > "$D/config/wazuh.yml"
+chown 1000:1000 "$D/config/wazuh.yml"
+
+$COMPOSE up -d
+
+# Wait (bounded, 10 min) for the indexer, then apply the 7-day archives policy.
+IDX_AUTH="$(get WAZUH_INDEXER_USER):$(get WAZUH_INDEXER_PASSWORD)"
+for i in $(seq 1 60); do
+  st="$(curl -sk -u "$IDX_AUTH" https://127.0.0.1:9200/_cluster/health 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin)["status"])' 2>/dev/null || true)"
+  [ "$st" = green ] || [ "$st" = yellow ] && break
+  sleep 10
+done
+[ "$st" = green ] || [ "$st" = yellow ] || { echo "indexer not healthy after 10 min" >&2; exit 1; }
+
+P=https://127.0.0.1:9200/_plugins/_ism/policies/gd-archives-7d
+cur="$(curl -sk -u "$IDX_AUTH" "$P")"
+q="$(printf '%s' "$cur" | python3 -c 'import sys,json;d=json.load(sys.stdin);print("?if_seq_no=%d&if_primary_term=%d"%(d["_seq_no"],d["_primary_term"]) if "_seq_no" in d else "")')"
+curl -sk -u "$IDX_AUTH" -X PUT -H 'Content-Type: application/json' --fail-with-body \
+  --data-binary @/mnt/lab/wazuh/ism-archives-retention.json "$P$q" >/dev/null
+# Attach to any archives index that predates the policy (no-op when none exist).
+curl -sk -u "$IDX_AUTH" -X POST -H 'Content-Type: application/json' \
+  -d '{"policy_id":"gd-archives-7d"}' "https://127.0.0.1:9200/_plugins/_ism/add/wazuh-archives-*" >/dev/null || true
+echo "wazuh up: dashboard https://127.0.0.1:8443, indexer :9200, API :55000"

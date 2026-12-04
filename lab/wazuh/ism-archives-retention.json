@@ -1,0 +1,23 @@
+{
+  "policy": {
+    "description": "Delete wazuh-archives-* indices after 7 days",
+    "default_state": "hot",
+    "states": [
+      {
+        "name": "hot",
+        "actions": [],
+        "transitions": [
+          { "state_name": "delete", "conditions": { "min_index_age": "7d" } }
+        ]
+      },
+      {
+        "name": "delete",
+        "actions": [ { "delete": {} } ],
+        "transitions": []
+      }
+    ],
+    "ism_template": [
+      { "index_patterns": ["wazuh-archives-*"], "priority": 100 }
+    ]
+  }
+}

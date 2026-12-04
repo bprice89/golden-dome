@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart
+.PHONY: vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -25,6 +25,20 @@ lab-up:
 
 lab-down:
 	limactl shell $(VM) -- $(COMPOSE) down
+
+WAZUH_COMPOSE := sudo docker compose -p gdwazuh --env-file /mnt/lab/versions.env --env-file /opt/gd/wazuh/.env -f /mnt/lab/wazuh/docker-compose.yml
+
+# Needs the lab up (external networks). Secrets go over stdin, not argv.
+wazuh-up:
+	@test -f .env || { echo ".env missing: copy .env.example and set passwords" >&2; exit 1; }
+	limactl shell $(VM) -- sudo bash /mnt/lab/wazuh/up.sh < .env
+
+wazuh-down:
+	limactl shell $(VM) -- $(WAZUH_COMPOSE) down
+
+# Also deletes Wazuh data volumes (needed after changing indexer passwords).
+wazuh-reset:
+	limactl shell $(VM) -- $(WAZUH_COMPOSE) down -v
 
 # Restart the docker daemon, then bring the lab back.
 restart:
