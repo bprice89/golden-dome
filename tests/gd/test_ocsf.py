@@ -36,8 +36,8 @@ def test_finding_basics():
 
 def test_falco_subject_is_container():
     ents = subject_entities(load("falco_shell"), SETTINGS)
-    assert ("container", "gd-dvwa") in ents
-    assert ("host", "gd-lab-vm") not in ents
+    assert ("asset", "gd-dvwa") in ents
+    assert ("asset", "gd-lab-vm") not in ents
     assert not any(t == "user" for t, _ in ents)  # Falco's "root" must not become a grouping key
 
 
@@ -51,7 +51,7 @@ def test_sensor_only_alert_has_no_subject():
 
 def test_sshd_subject_is_agent_host_and_src_ip():
     ents = subject_entities(load("sshd_accepted"), SETTINGS)
-    assert {("host", "gd-ssh"), ("ip", "172.18.0.4"), ("ip", "172.18.0.3"), ("user", "labuser")} <= set(ents)
+    assert {("asset", "gd-ssh"), ("ip", "172.18.0.4"), ("ip", "172.18.0.3"), ("user", "labuser")} <= set(ents)
 
 
 def test_suricata_ips():
@@ -64,7 +64,7 @@ def test_suricata_ips():
 
 def test_missing_fields_do_not_raise():
     f = wazuh_to_finding("id", _doc(3))
-    assert f.title == "x" and f.message == "" and subject_entities(f, SETTINGS) == [("host", "a")]
+    assert f.title == "x" and f.message == "" and subject_entities(f, SETTINGS) == [("asset", "a")]
 
 
 def test_wazuh_manager_ip_is_not_subject():

@@ -63,14 +63,15 @@ def wazuh_to_finding(doc_id: str, src: dict) -> Finding:
 
 
 def subject_entities(f: Finding, settings: Settings) -> list[tuple[str, str]]:
-    """What the alert is about. Sensor agents and infra (Wazuh itself) are never subjects."""
+    """What the alert is about. Sensor agents and infra (Wazuh itself) are never subjects.
+    A machine is one 'asset' whether Falco names its container or its own Wazuh agent reports it."""
     out: list[tuple[str, str]] = []
     if f.container and not any(fnmatch(f.container, g) for g in settings.infra_container_globs):
-        out.append(("container", f.container))
+        out.append(("asset", f.container))
     elif f.container:
         return []  # alert about infra: nothing to group on
     if f.observer and f.observer not in settings.sensor_agents:
-        out.append(("host", f.observer))
+        out.append(("asset", f.observer))
         if f.observer_ip and f.observer_ip != "127.0.0.1":
             out.append(("ip", f.observer_ip))
     for ip in (f.src_ip, f.dst_ip):

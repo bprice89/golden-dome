@@ -28,3 +28,24 @@ Wazuh dashboard: `https://127.0.0.1:8443` (self-signed cert; credentials in `.en
 from `gd-kali` and records a run under `runs/S1/<UTC timestamp>/` (gitignored).
 See `scenarios/S1/runbook.md` for the manual walkthrough, what to look for in the
 dashboard at each step, and documented deviations from the original plan.
+
+## Cases and triage (M2)
+
+Golden Dome runs on the Mac. It pulls Wazuh alerts as a read-only indexer user, groups them into cases
+(shared machine, IP or user within 30 min), and asks a local model for a triage suggestion. Suggestions
+only: nothing is closed or changed automatically.
+
+Needs Docker Desktop running and Ollama on `127.0.0.1:11434`. Model and image pins: `core/versions.env`.
+
+```bash
+make wazuh-up                  # also creates the gd_reader indexer user
+make core-up                   # Postgres on 127.0.0.1:5433 + migrations
+ollama pull qwen3:8b           # check the digest matches core/versions.env
+make gd-run                    # poller + worker; Ctrl-C to stop
+make s1                        # in another shell
+uv run gd cases                # cases with triage verdicts
+uv run gd case <id>            # alerts, injection flags, triage steps
+```
+
+Tests: `make test-unit` (no services), `make test-core` (Postgres + Ollama),
+`uv run pytest tests/lab/test_m2_s1.py` (full S1 run end to end, ~2-5 min).

@@ -56,3 +56,10 @@ def test_case_lifecycle_audited(conn, settings):
     ingest(conn, settings, falco("gd-dvwa", 0), falco("gd-dvwa", 1))
     actions = [r["action"] for r in conn.execute("SELECT action FROM audit_log ORDER BY id")]
     assert actions == ["case.opened", "case.alert_added"]
+
+
+def test_agent_host_and_container_are_one_asset(conn, settings):
+    # Falco sees shells inside gd-ssh; gd-ssh's own Wazuh agent sees its logins. Same machine, one case.
+    a, b = ingest(conn, settings, falco("gd-ssh", 0),
+                  finding(1, observer="gd-ssh", observer_ip="172.18.0.3", title="sshd login"))
+    assert case_of(conn, a) == case_of(conn, b)

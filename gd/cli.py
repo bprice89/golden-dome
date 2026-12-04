@@ -1,0 +1,56 @@
+"""`gd cases` lists cases; `gd case <id>` shows one case's alerts and triage steps."""
+import argparse
+import sys
+
+from gd.config import load_settings
+from gd.store.db import connect
+
+SEV = {1: "info", 2: "low", 3: "med", 4: "high", 5: "crit"}
+
+
+def _cases(conn) -> None:
+    rows = conn.execute("""
+        SELECT c.id, c.status, c.severity_id, c.triage_verdict, c.triage_summary,
+               (SELECT count(*) FROM case_alerts ca WHERE ca.case_id = c.id) AS n,
+               (SELECT string_agg(DISTINCT e.type || ':' || e.value, ',')
+                  FROM case_alerts ca JOIN alert_entities ae ON ae.alert_id = ca.alert_id
+                  JOIN entities e ON e.id = ae.entity_id WHERE ca.case_id = c.id) AS ents
+        FROM cases c ORDER BY c.last_seen DESC""").fetchall()
+    print(f"{'id':>4} {'status':7} {'sev':4} {'alerts':>6}  {'entities':40} {'verdict':10} summary")
+    for r in rows:
+        print(f"{r['id']:>4} {r['status']:7} {SEV.get(r['severity_id'], '?'):4} {r['n']:>6}  "
+              f"{(r['ents'] or '-')[:40]:40} {r['triage_verdict'] or '-':10} {(r['triage_summary'] or '')[:60]}")
+
+
+def _case(conn, case_id: int) -> int:
+    c = conn.execute("SELECT * FROM cases WHERE id = %s", (case_id,)).fetchone()
+    if not c:
+        print(f"no case {case_id}", file=sys.stderr)
+        return 1
+    print(f"case {c['id']} [{c['status']}] {c['title']}  sev={SEV.get(c['severity_id'])}")
+    print(f"triage suggestion: {c['triage_verdict'] or '-'} / {c['triage_severity'] or '-'}  {c['triage_summary'] or ''}")
+    print("alerts:")
+    for a in conn.execute("SELECT a.id, a.time, a.title, a.injection_flags FROM alerts a JOIN case_alerts ca "
+                          "ON ca.alert_id = a.id WHERE ca.case_id = %s ORDER BY a.time", (case_id,)):
+        flags = f"  flags: {','.join(a['injection_flags'])}" if a["injection_flags"] else ""
+        print(f"  #{a['id']} {a['time']:%H:%M:%S} {a['title']}{flags}")
+    print("steps:")
+    for s in conn.execute("SELECT * FROM agent_steps WHERE case_id = %s ORDER BY id", (case_id,)):
+        verdict = (s["output"] or {}).get("verdict", "")
+        print(f"  {s['created_at']:%H:%M:%S} {s['agent']} {s['status']} {verdict} "
+              f"model={s['model']} tokens={s['input_tokens']}+{s['output_tokens']}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="gd")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("cases")
+    sub.add_parser("case").add_argument("id", type=int)
+    args = p.parse_args(argv)
+    with connect(load_settings()) as conn:
+        return _case(conn, args.id) if args.cmd == "case" else (_cases(conn) or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
