@@ -2,6 +2,7 @@ import json
 import re
 import subprocess
 
+import httpx
 import pytest
 
 from conftest import docker, vm
@@ -94,3 +95,13 @@ def test_manager_does_not_route():
         assert _probe("gd-dvwa", redis_ip, 6379).returncode == 0
     finally:
         vm(f"{ns} ip route del {subnet} via {mgr_ip}", check=False)
+
+
+@pytest.mark.parametrize("user,pw", [
+    ("kibanaro", "kibanaro"), ("logstash", "logstash"), ("readall", "readall"),
+    ("snapshotrestore", "snapshotrestore"), ("kibanaserver", "kibanaserver"),
+    ("admin", "admin"), ("admin", "SecretPassword"),
+])
+def test_upstream_default_credentials_rejected(user, pw):
+    r = httpx.get("https://127.0.0.1:9200/_cluster/health", auth=(user, pw), verify=False)
+    assert r.status_code == 401, (user, r.status_code)

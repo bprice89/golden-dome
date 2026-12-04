@@ -22,7 +22,7 @@ get() { grep "^$1=" "$D/.env" | head -1 | cut -d= -f2-; }
 bash /mnt/lab/wazuh/gen-certs.sh
 
 # Indexer users: bcrypt hashes of the .env passwords. Re-hash only when they change.
-stamp="$(printf '%s%s' "$(get WAZUH_INDEXER_PASSWORD)" "$(get WAZUH_DASHBOARD_PASSWORD)" | sha256sum | cut -d' ' -f1)"
+stamp="$({ cat /mnt/lab/wazuh/config/internal_users.yml.tmpl; get WAZUH_INDEXER_PASSWORD; get WAZUH_DASHBOARD_PASSWORD; } | sha256sum | cut -d' ' -f1)"
 if [ "$(cat $D/config/.pwstamp 2>/dev/null)" != "$stamp" ]; then
   hash() {
     docker run --rm --entrypoint bash "$WAZUH_INDEXER_IMAGE" -c \
