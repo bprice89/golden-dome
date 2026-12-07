@@ -266,7 +266,10 @@ structural check (schema + run.sh present/executable); it runs as part of
   an earlier step's query. But cap it generously enough to clear the Wazuh
   pipeline's indexing lag (~10s observed for Zeek), or pad the gap between
   steps (`run.sh`'s `settle()`) — too tight a cap produces false misses that
-  are purely about indexing lag, not detection.
+  are purely about indexing lag, not detection. Items containing `{marker}`
+  (on a step with a non-empty marker) are exempt from the cap and use
+  `[start, end+120s]`: the marker can't come from another step, and a ~20s
+  indexing delay past the next step's start has been observed.
 - Not every step can carry a fresh marker into its *own* top-level shell
   invocation (see the EXECVE hex-encoding note above) — when that's the case,
   push the marker into a **child process's own argv** instead, keeping it

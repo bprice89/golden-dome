@@ -5,7 +5,9 @@
 # the next step's start so a later step's own traffic/exec can never satisfy an
 # earlier step (both bounds are enforced as @timestamp range filters on the
 # query itself, not just as a polling timeout). The last step has no cap beyond
-# end+120s.
+# end+120s. Exception: items containing {marker} on a step with a non-empty
+# marker use [start, end+120s] uncapped: the marker is unique to this step, and
+# Wazuh has indexed events ~20s late, after the next step started.
 #
 # item fields (all optional except index):
 #   index:             "alerts" (wazuh-alerts-*) or "archives" (wazuh-archives-*)

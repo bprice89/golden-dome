@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Settings(BaseModel):
     pg_dsn: str
+    mission_dsn: str = ""  # read-only role gd_mission
     indexer_url: str
     indexer_user: str
     indexer_password: str
@@ -43,6 +44,8 @@ def load_settings(root: Path = ROOT) -> Settings:
         # GD_PG_DB lets tests use their own database; they truncate everything.
         pg_dsn=make_conninfo(host="127.0.0.1", port=5433, user="gd", password=env["GD_PG_PASSWORD"],
                              dbname=os.environ.get("GD_PG_DB", "gd")),
+        mission_dsn=make_conninfo(host="127.0.0.1", port=5433, user="gd_mission",
+                                  password=env.get("GD_MISSION_PASSWORD", ""), dbname=os.environ.get("GD_PG_DB", "gd")),
         indexer_user="gd_reader",
         indexer_password=env.get("GD_READER_PASSWORD", ""),
         **cfg,

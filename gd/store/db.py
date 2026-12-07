@@ -24,6 +24,10 @@ def ensure_database(settings: Settings) -> None:
             c.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(name)))
 
 
+def set_mission_password(conn: psycopg.Connection, password: str) -> None:
+    conn.execute(psycopg.sql.SQL("ALTER ROLE gd_mission PASSWORD {}").format(psycopg.sql.Literal(password)))
+
+
 def migrate(conn: psycopg.Connection) -> list[str]:
     """Apply unapplied migrations in filename order; returns the names applied."""
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
@@ -40,5 +44,10 @@ def migrate(conn: psycopg.Connection) -> list[str]:
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["migrate"]:
-    with connect(load_settings()) as c:
+    s = load_settings()
+    with connect(s) as c:
         print("applied:", migrate(c) or "nothing")
+        pw = psycopg.conninfo.conninfo_to_dict(s.mission_dsn).get("password")
+        if pw:
+            set_mission_password(c, pw)
+            c.commit()

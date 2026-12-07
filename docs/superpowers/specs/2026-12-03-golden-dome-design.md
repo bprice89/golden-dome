@@ -168,7 +168,7 @@ executor, which accepts only a fixed action schema.
 
 ### 7.4 Mission control UI
 
-Panels per the existing mockup: scoreboard (time to detect, time to contain,
+v0 (M2.5) is specified in `2026-12-04-mission-control-v0-design.md`. Target panels: scoreboard (time to detect, time to contain,
 alerts, open cases, attacker steps caught), live node map colored by state,
 red-vs-blue split, approval queue, ATT&CK heatmap, event stream, agent
 reasoning with cited evidence. Served on 127.0.0.1.
@@ -214,9 +214,10 @@ Two layers (my call):
 | M0 | Lab VM, networks, targets, Wazuh up | Wazuh dashboard shows agents |
 | M1 | Falco, Zeek, Suricata into Wazuh; manual S1 runbook | S1 produces Wazuh alerts |
 | M2 | Wazuh connector, OCSF, Postgres, triage agent (suggest only) | Alerts grouped into cases with triage notes |
+| M2.5 | Mission control v0: live read-only war room, case drawer with prompts, S1 coverage | S1 visible live within ~30 s |
 | M3 | Investigate agent, asset graph, case memory | Timeline + ATT&CK + S2 recognized benign |
 | M4 | Respond agent, policy gate, executor | Approve isolation, attack stops |
-| M5 | Mission control UI | Full 10-minute demo |
+| M5 | Mission control polish + full 10-minute demo | Full 10-minute demo |
 | M6 | Caldera scenarios, replay harness, scoring | Repeatable scored runs |
 | M7 | Red-team own agents: S3, S4, garak / PyRIT / promptfoo; write-ups | Findings + fixes documented |
 | M8 | Cloud-native adoption write-up (section 12) | Proposal doc |

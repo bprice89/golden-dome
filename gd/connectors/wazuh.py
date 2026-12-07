@@ -27,6 +27,15 @@ class WazuhConnector:
         self.overlap = timedelta(seconds=overlap_s)
         self.page = page
 
+    def search(self, index: str, query: dict, size: int = 1) -> list[dict]:
+        """Docs matching query, oldest first, each `_source` plus its `_id`. Alert/archive indices only."""
+        if index not in ("wazuh-alerts-*", "wazuh-archives-*"):
+            raise ValueError(f"index not allowed: {index!r}")
+        r = self._client.post(f"/{index}/_search", json={"size": size, "query": query,
+                                                        "sort": [{"@timestamp": "asc"}]})
+        r.raise_for_status()
+        return [{**h["_source"], "_id": h["_id"]} for h in r.json()["hits"]["hits"]]
+
     def poll_alerts(self, since: datetime) -> Iterator[tuple[Finding, dict]]:
         """Alerts with @timestamp >= since - overlap, oldest first. Callers dedupe on Finding.uid:
         the overlap re-reads recent alerts so ones indexed late are never skipped."""

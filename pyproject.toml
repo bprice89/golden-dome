@@ -6,13 +6,16 @@ dependencies = [
     "httpx==0.28.1",
     "psycopg[binary]==3.3.9",
     "pydantic==2.14.4",
+    "pyyaml==6.0.2",
+    "starlette==1.10.0",
+    "uvicorn==0.55.0",
 ]
 
 [project.scripts]
 gd = "gd.cli:main"
 
 [dependency-groups]
-dev = ["pytest==8.3.4", "pyyaml==6.0.2"]
+dev = ["pytest==8.3.4"]
 
 [tool.pytest.ini_options]
 markers = [

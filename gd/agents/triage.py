@@ -25,12 +25,13 @@ class TriageNote(BaseModel):
     cited_alert_ids: list[int] = Field(min_length=1)
 
 
-def _step(conn, case_id, job_id, status, alert_ids, model, output=None, res: LLMResult | None = None):
+def _step(conn, case_id, job_id, status, alert_ids, model, output=None, res: LLMResult | None = None,
+          prompt: str | None = None):
     conn.execute(
         "INSERT INTO agent_steps (case_id, job_id, agent, model, prompt_version, status, input_alert_ids, output, "
-        "input_tokens, output_tokens) VALUES (%s,%s,'triage',%s,%s,%s,%s,%s,%s,%s)",
+        "input_tokens, output_tokens, prompt) VALUES (%s,%s,'triage',%s,%s,%s,%s,%s,%s,%s,%s)",
         (case_id, job_id, model, PROMPT_VERSION, status, alert_ids, Jsonb(output) if output is not None else None,
-         res.input_tokens if res else 0, res.output_tokens if res else 0))
+         res.input_tokens if res else 0, res.output_tokens if res else 0, prompt))
 
 
 def _prompt(case: dict, alerts: list[dict], total: int, nonce: str, max_chars: int) -> tuple[str, list[int]]:
@@ -86,11 +87,12 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         if foreign:
             raise ValueError(f"cites alerts not shown to the model: {sorted(foreign)}")
     except (ValidationError, ValueError) as e:
-        _step(conn, case_id, job_id, "rejected", shown, res.model, {"error": str(e)[:1000], "raw": res.data}, res)
+        _step(conn, case_id, job_id, "rejected", shown, res.model, {"error": str(e)[:1000], "raw": res.data}, res,
+              prompt)
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
         return None
 
-    _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res)
+    _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res, prompt)
     conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
                  "triage_at = now() WHERE id = %s", (note.verdict, note.severity, note.summary, case_id))
     audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": note.verdict,

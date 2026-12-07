@@ -1,0 +1,102 @@
+"""Read-only queries behind the mission control API. Every function takes a gd_mission connection."""
+from datetime import datetime, timedelta
+
+import psycopg
+
+from gd.cases import FRESH_SQL
+from gd.store import audit
+
+ENTITIES = """(SELECT coalesce(array_agg(DISTINCT e.type || ':' || e.value), '{}')
+                 FROM case_alerts ca JOIN alert_entities ae ON ae.alert_id = ca.alert_id
+                 JOIN entities e ON e.id = ae.entity_id WHERE ca.case_id = c.id)"""
+
+
+def scoreboard_db(conn: psycopg.Connection, chain: tuple[bool, int | None] | None = None) -> dict:
+    row = conn.execute(
+        "SELECT (SELECT count(*) FROM alerts WHERE time > now() - interval '1 hour') AS alerts_1h, "
+        "(SELECT count(*) FROM cases WHERE status = 'open') AS open_cases").fetchone()
+    queue = {s: 0 for s in ("pending", "running", "dead")}
+    for r in conn.execute("SELECT status, count(*) AS n FROM jobs WHERE status IN ('pending', 'running', 'dead') "
+                          "GROUP BY status"):
+        queue[r["status"]] = r["n"]
+    ok, broken = chain if chain is not None else audit.verify_chain(conn)
+    return {**row, "queue": queue, "audit_ok": ok, "audit_broken_at": broken}
+
+
+def stream(conn: psycopg.Connection, after: int | None = None, limit: int = 50) -> list[dict]:
+    """Newest first. With `after`, the oldest `limit` alerts past it, so a client paging forward skips none."""
+    cols = ("SELECT id, time, severity_id, title, finding->>'observer' AS observer, "
+            "finding->>'container' AS container, injection_flags FROM alerts ")
+    if after is None:
+        return conn.execute(cols + "ORDER BY id DESC LIMIT %s", (limit,)).fetchall()
+    rows = conn.execute(cols + "WHERE id > %s ORDER BY id ASC LIMIT %s", (after, limit)).fetchall()
+    return rows[::-1]
+
+
+def cases(conn: psycopg.Connection) -> list[dict]:
+    return conn.execute(
+        f"SELECT c.id, c.title, c.severity_id, c.triage_verdict AS verdict, c.triage_summary AS summary, "
+        f"c.last_seen, (SELECT count(*) FROM case_alerts ca WHERE ca.case_id = c.id) AS n, "
+        f"{FRESH_SQL} AS fresh, {ENTITIES} AS entities "
+        f"FROM cases c WHERE c.status = 'open' ORDER BY c.last_seen DESC").fetchall()
+
+
+def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict | None:
+    c = conn.execute(
+        f"SELECT c.id, c.title, c.status, c.severity_id, c.opened_at, c.last_seen, c.triage_verdict AS verdict, "
+        f"c.triage_severity AS triage_severity, c.triage_summary AS summary, {FRESH_SQL} AS fresh, "
+        f"{ENTITIES} AS entities, (SELECT count(*) FROM case_alerts ca WHERE ca.case_id = c.id) AS total "
+        f"FROM cases c WHERE c.id = %s", (case_id,)).fetchone()
+    if not c:
+        return None
+    c["alerts"] = conn.execute(
+        "SELECT a.id, a.time, a.severity_id, a.title, a.injection_flags, a.finding->>'observer' AS observer "
+        "FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
+        "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, max_alerts)).fetchall()
+    ok = conn.execute("SELECT output, model FROM agent_steps WHERE case_id = %s AND agent = 'triage' AND status = 'ok' "
+                      "ORDER BY id DESC LIMIT 1", (case_id,)).fetchone()
+    out = (ok or {}).get("output") or {}
+    c["cited"], c["reasons"], c["model"] = out.get("cited_alert_ids", []), out.get("reasons", []), (ok or {}).get("model")
+    c["runs"] = conn.execute(
+        "SELECT id, created_at, agent, status, model, input_tokens, output_tokens, output->>'error' AS error, "
+        "prompt IS NOT NULL AS has_prompt FROM agent_steps WHERE case_id = %s ORDER BY id DESC", (case_id,)).fetchall()
+    return c
+
+
+def step_prompt(conn: psycopg.Connection, step_id: int) -> dict | None:
+    return conn.execute("SELECT id, prompt FROM agent_steps WHERE id = %s", (step_id,)).fetchone()
+
+
+def attack_paths(conn: psycopg.Connection, ip_to_node: dict[str, str], now: datetime,
+                 window_s: int = 900) -> list[dict]:
+    """Edges src node -> dst node: alerts in the window whose src_ip is one lab node and whose subject asset is
+    another."""
+    nodes = set(ip_to_node.values())
+    counts: dict[tuple[str, str], int] = {}
+    for r in conn.execute(
+            "SELECT a.finding->>'src_ip' AS src_ip, e.value AS dst FROM alerts a "
+            "JOIN alert_entities ae ON ae.alert_id = a.id JOIN entities e ON e.id = ae.entity_id AND e.type = 'asset' "
+            "WHERE a.time > %s AND a.time <= %s AND a.finding->>'src_ip' = ANY(%s)",
+            (now - timedelta(seconds=window_s), now, list(ip_to_node))):
+        src = ip_to_node[r["src_ip"]]
+        if r["dst"] in nodes and r["dst"] != src:
+            counts[(src, r["dst"])] = counts.get((src, r["dst"]), 0) + 1
+    return [{"src": s, "dst": d, "count": n} for (s, d), n in sorted(counts.items())]
+
+
+def node_alerts(conn: psycopg.Connection, window_s: int = 900) -> dict[str, int]:
+    """Alerts in the window per asset (container or reporting host)."""
+    return {r["value"]: r["n"] for r in conn.execute(
+        "SELECT e.value, count(DISTINCT a.id) AS n FROM alerts a JOIN alert_entities ae ON ae.alert_id = a.id "
+        "JOIN entities e ON e.id = ae.entity_id AND e.type = 'asset' "
+        "WHERE a.time > now() - make_interval(secs => %s) GROUP BY e.value", (window_s,))}
+
+
+def first_ok_triage(conn: psycopg.Connection, alert_uid: str) -> datetime | None:
+    """First ok triage suggestion whose input included this source doc's alert."""
+    r = conn.execute(
+        "SELECT min(s.created_at) AS t FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id "
+        "JOIN agent_steps s ON s.case_id = ca.case_id AND s.agent = 'triage' AND s.status = 'ok' "
+        "AND a.id = ANY(s.input_alert_ids) "
+        "WHERE a.uid = %s", (alert_uid,)).fetchone()
+    return r["t"]
