@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -62,6 +62,10 @@ s1:
 # Mission control at http://127.0.0.1:8900 (read-only; run `make lab-inspect` once per VM first).
 mission:
 	uv run python -m gd.mission
+
+# Attack console at http://127.0.0.1:8901: launches allowlisted lab scenarios (S1) from a browser.
+attack:
+	uv run python -m gd.attack
 
 CORE_COMPOSE := docker compose -p gdcore --env-file core/versions.env --env-file .env -f core/compose.yml
 

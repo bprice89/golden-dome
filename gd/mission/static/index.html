@@ -10,7 +10,7 @@
 <body>
 <header class="top">
   <div class="brand"><span class="dome"></span>GOLDEN DOME <em>MISSION CONTROL</em></div>
-  <div class="top-right"><span id="conn" class="conn">connecting…</span><span id="clock" class="clock"></span></div>
+  <div class="top-right"><a class="nav" href="http://127.0.0.1:8901/" title="Launch lab attacks (separate app)">⚔ Attack console</a><span id="conn" class="conn">connecting…</span><span id="clock" class="clock"></span></div>
 </header>
 
 <section id="p-score" class="kpis panel" data-name="scoreboard">
@@ -25,17 +25,22 @@
 </section>
 
 <main class="cols">
-  <section id="p-map" class="pane panel" data-name="lab network">
-    <h5>Lab network <span class="meta"></span></h5>
-    <svg id="map" viewBox="0 0 520 585" preserveAspectRatio="xMidYMid meet" aria-label="Lab network map"></svg>
+  <section id="p-cases" class="pane panel" data-name="cases">
+    <h5>Open cases <span class="meta"></span></h5>
+    <div id="cases" class="list"></div>
+  </section>
+  <section id="p-map" class="pane panel board" data-name="lab network">
+    <h5>Battlefield · lab network <span class="meta"></span></h5>
+    <svg id="map" viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet" aria-label="Lab network board"></svg>
+    <div class="legend">
+      <span><i class="lg idle"></i>running</span><span><i class="lg hot"></i>under attack</span>
+      <span><i class="lg det"></i>detected (case open)</span><span><i class="lg shield"></i>shield: Golden Dome judged it</span>
+      <span class="note">Blocking attacks arrives with M4 · click a machine to open its case</span>
+    </div>
   </section>
   <section id="p-stream" class="pane panel" data-name="live stream">
     <h5>Live alert stream <span class="meta"></span></h5>
     <div id="stream" class="list"></div>
-  </section>
-  <section id="p-cases" class="pane panel" data-name="cases">
-    <h5>Open cases <span class="meta"></span></h5>
-    <div id="cases" class="list"></div>
   </section>
 </main>
 

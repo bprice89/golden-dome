@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden Dome · Attack Console</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="blade">⚔</span>GOLDEN DOME <em>ATTACK CONSOLE</em></div>
+  <div class="top-right"><a class="nav" href="http://127.0.0.1:8900/" title="Watch Golden Dome respond">◎ Mission control</a><span id="clock" class="clock"></span></div>
+</header>
+
+<main class="bay">
+  <section class="pane">
+    <h5>Scenarios <span id="s-meta" class="meta"></span></h5>
+    <div id="scenarios" class="list"></div>
+  </section>
+
+  <section class="pane chain">
+    <h5>Kill chain <span id="run-meta" class="meta"></span></h5>
+    <div id="chain-title" class="chain-title"></div>
+    <ol id="chain" class="steps"></ol>
+    <div class="controls">
+      <button id="arm" class="btn arm" disabled>ARM</button>
+      <button id="fire" class="btn fire" disabled>FIRE</button>
+      <button id="stop" class="btn stop" disabled>STOP</button>
+      <span id="msg" class="msg"></span>
+    </div>
+    <p class="note">Runs the scenario script from gd-kali against the isolated lab VM only. One run at a time.
+      Watch detection and triage land in mission control.</p>
+  </section>
+
+  <section class="pane term">
+    <h5>Operator log</h5>
+    <pre id="log" class="log"></pre>
+  </section>
+</main>
+</body>
+</html>

@@ -105,15 +105,25 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             cov_lock.release()
 
     def _score_latest(conn) -> dict:
-        empty = {"run": None, "incomplete": False, "steps": [], "caught": 0, "total": 0,
+        empty = {"run": None, "incomplete_run": None, "steps": [], "caught": 0, "total": 0,
                  "median_ttd_s": None, "median_ttt_s": None, "triaged": 0, "triageable": 0}
-        run = s1.latest_run(runs_dir or s1.RUNS_DIR)
+        expected = s1.load_expected()
+        want = {s["name"] for s in expected["steps"]}
+        # run.sh fills steps.jsonl step by step: a newer run may be in progress or aborted. Name it, but score
+        # the newest complete run so one stopped attack doesn't blank the board.
+        run = steps_in = incomplete = None
+        for r in reversed(s1.runs(runs_dir or s1.RUNS_DIR)):
+            try:
+                st = s1.load_steps(r)
+            except ValueError:  # line mid-write
+                st = []
+            if {s["name"] for s in st} == want:
+                run, steps_in = r, st
+                break
+            incomplete = incomplete or r.name
+        empty["incomplete_run"] = incomplete
         if run is None:
             return empty
-        steps_in, expected = s1.load_steps(run), s1.load_expected()
-        if {s["name"] for s in steps_in} != {s["name"] for s in expected["steps"]}:
-            # run.sh fills steps.jsonl step by step: in progress, or aborted. Not an error, not scorable.
-            return {**empty, "run": run.name, "incomplete": True}
         dvwa_ip = s1.load_dvwa_ip(run) or lab.addresses()["gd-internal"]["gd-dvwa"]
         steps = []
         for r in s1.score(steps_in, expected, wazuh.search, dvwa_ip):
@@ -150,9 +160,14 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
     def nodes(request):
         ps = lab.ps()
         with db() as c:
-            hot = queries.node_alerts(c)
+            hot, nc = queries.node_alerts(c), queries.node_cases(c)
+
+        def defense(n):  # none -> detected (open case) -> judged (triage verdict). M4 adds "contained".
+            return "judged" if nc.get(n, {}).get("verdict") else "detected" if n in nc else "none"
         return _json([{"name": n, "zone": z, "state": ps.get(n, {}).get("state", "unknown"),
-                       "status": ps.get(n, {}).get("status", ""), "alerts_15m": hot.get(n, 0)}
+                       "status": ps.get(n, {}).get("status", ""), "alerts_15m": hot.get(n, 0),
+                       "defense": defense(n), "case_id": nc.get(n, {}).get("case_id"),
+                       "verdict": nc.get(n, {}).get("verdict")}
                       for n, z in NODES.items()])
 
     @route("/api/stream")

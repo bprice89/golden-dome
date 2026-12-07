@@ -66,3 +66,19 @@ It connects to Postgres as `gd_mission` (SELECT only), to Wazuh as `gd_reader`, 
 `gd-inspect`, which can only list containers and lab network members. GET only; localhost only.
 Design: `docs/superpowers/specs/2026-12-04-mission-control-v0-design.md`.
 Acceptance (real S1 + local model, ~10 min): `uv run pytest tests/lab/test_mission_live.py -m slow`.
+
+The centre of the screen is the battlefield: every lab machine, its connections, and live attack paths with shots
+flying along them. A machine pulses red when it's under attack, gets a dashed amber ring once Golden Dome opens a
+case on it, and a gold shield once the local model has judged it. Click a machine to open its case. (Blocking
+attacks arrives with M4.)
+
+### Attack console
+
+```bash
+make attack                    # http://127.0.0.1:8901
+```
+
+A separate app, so mission control stays read-only. Pick a scenario, ARM, FIRE: it runs the scenario script
+(today `scenarios/S1/run.sh`) against the lab VM, lights up each kill-chain step as it's recorded, and streams the
+operator log. One run at a time; STOP ends the whole run. It only launches allowlisted scenarios and only from its
+own page (custom header + Origin check), and listens on 127.0.0.1 only.

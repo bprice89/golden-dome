@@ -12,7 +12,7 @@ set -euo pipefail
 
 VM=gd-lab
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OUT_DIR="$ROOT/runs/S1/$(date -u +%Y%m%dT%H%M%SZ)"
+OUT_DIR="${GD_RUN_DIR:-$ROOT/runs/S1/$(date -u +%Y%m%dT%H%M%SZ)}"  # attack console picks the dir
 mkdir -p "$OUT_DIR"
 STEPS="$OUT_DIR/steps.jsonl"
 : > "$STEPS"
