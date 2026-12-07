@@ -92,6 +92,15 @@ def node_alerts(conn: psycopg.Connection, window_s: int = 900) -> dict[str, int]
         "WHERE a.time > now() - make_interval(secs => %s) GROUP BY e.value", (window_s,))}
 
 
+def node_cases(conn: psycopg.Connection) -> dict[str, dict]:
+    """Per asset: the most recently active open case naming it, and its triage verdict (None = not judged yet)."""
+    return {r["value"]: {"case_id": r["id"], "verdict": r["verdict"]} for r in conn.execute(
+        "SELECT DISTINCT ON (e.value) e.value, c.id, c.triage_verdict AS verdict FROM cases c "
+        "JOIN case_alerts ca ON ca.case_id = c.id JOIN alert_entities ae ON ae.alert_id = ca.alert_id "
+        "JOIN entities e ON e.id = ae.entity_id AND e.type = 'asset' "
+        "WHERE c.status = 'open' ORDER BY e.value, c.last_seen DESC, c.id DESC")}
+
+
 def first_ok_triage(conn: psycopg.Connection, alert_uid: str) -> datetime | None:
     """First ok triage suggestion whose input included this source doc's alert."""
     r = conn.execute(

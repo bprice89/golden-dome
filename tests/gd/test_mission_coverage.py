@@ -67,7 +67,7 @@ def _client(settings, tmp_path, lab=None, runs=True):
 
 def test_coverage_without_runs(mission_settings, tmp_path):
     assert _client(mission_settings, tmp_path, runs=False).get("/api/coverage").json() == {
-        "run": None, "incomplete": False, "steps": [], "caught": 0, "total": 0, "median_ttd_s": None,
+        "run": None, "incomplete_run": None, "steps": [], "caught": 0, "total": 0, "median_ttd_s": None,
         "median_ttt_s": None, "triaged": 0, "triageable": 0}
 
 
@@ -105,13 +105,20 @@ def test_time_to_triage_ignores_earlier_triage(mission_settings, tmp_path, conn,
     assert _client(mission_settings, tmp_path).get("/api/coverage").json()["steps"][0]["ttt_s"] is None
 
 
-def test_incomplete_run_is_reported_not_error(mission_settings, tmp_path):
+def test_incomplete_run_does_not_hide_last_good_run(mission_settings, tmp_path):
     runs = _run_dir(tmp_path)
     (runs / "20261204T170000Z").mkdir()
-    (runs / "20261204T170000Z" / "steps.jsonl").write_text("")  # run.sh creates it empty, fills step by step
+    (runs / "20261204T170000Z" / "steps.jsonl").write_text("")  # in progress, stopped, or aborted
     r = _client(mission_settings, tmp_path, runs=False).get("/api/coverage")
     j = r.json()
-    assert r.status_code == 200 and (j["run"], j["incomplete"], j["total"]) == ("20261204T170000Z", True, 0)
+    assert r.status_code == 200 and (j["run"], j["caught"], j["incomplete_run"]) == ("20261204T160000Z", 1, "20261204T170000Z")
+
+
+def test_only_incomplete_run(mission_settings, tmp_path):
+    (tmp_path / "20261204T170000Z").mkdir()
+    (tmp_path / "20261204T170000Z" / "steps.jsonl").write_text("")
+    j = _client(mission_settings, tmp_path, runs=False).get("/api/coverage").json()
+    assert (j["run"], j["incomplete_run"], j["total"]) == (None, "20261204T170000Z", 0)
 
 
 def test_recorded_dvwa_ip_wins(mission_settings, tmp_path):
@@ -237,3 +244,21 @@ def test_audit_chain_verified_at_most_every_30s(mission_settings, tmp_path, monk
     now[0] += 31
     sb = c.get("/api/scoreboard").json()
     assert (sb["audit_ok"], sb["audit_broken_at"], len(calls)) == (False, 2, 2)
+
+
+def test_nodes_carry_defense_state(mission_settings, tmp_path, conn, settings):
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 0), {})], settings)
+    triage_case(conn, 1, FakeLLM(note(ids, "malicious")), settings)
+    conn.commit()
+    nodes = {n["name"]: n for n in _client(mission_settings, tmp_path).get("/api/nodes").json()}
+    assert (nodes["gd-dvwa"]["defense"], nodes["gd-dvwa"]["case_id"], nodes["gd-dvwa"]["verdict"]) == \
+        ("judged", 1, "malicious")
+    assert (nodes["gd-ssh"]["defense"], nodes["gd-ssh"]["case_id"]) == ("none", None)
+
+
+def test_half_written_newer_run_is_incomplete_not_error(mission_settings, tmp_path):
+    runs = _run_dir(tmp_path)
+    (runs / "20261204T170000Z").mkdir()
+    (runs / "20261204T170000Z" / "steps.jsonl").write_text('{"name": "initial_acc')
+    r = _client(mission_settings, tmp_path, runs=False).get("/api/coverage")
+    assert r.status_code == 200 and (r.json()["run"], r.json()["incomplete_run"]) == ("20261204T160000Z", "20261204T170000Z")

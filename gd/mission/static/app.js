@@ -124,60 +124,84 @@ function renderScore(d) {
   else kpi("k-audit", "✗ broken", `first bad entry: ${d.audit_broken_at ?? "?"}`, "hot");
 }
 
-// ---------- map ----------
+// ---------- game board ----------
 
-// Hand-placed coordinates per zone: attacker left, dmz middle, internal right.
+// Hand-placed board: attacker left, dmz middle, internal right. The dome spans what Golden Dome watches.
 const ZONES = [
-  { name: "attacker", x: 12, w: 120 }, { name: "dmz", x: 172, w: 160 }, { name: "internal", x: 372, w: 136 },
+  { name: "attacker", x: 20, w: 190 }, { name: "dmz", x: 300, w: 260 }, { name: "internal", x: 650, w: 230 },
 ];
 const POS = {
-  "gd-kali": [72, 300],
-  "gd-dvwa": [252, 110], "gd-juice": [252, 235], "gd-cve": [252, 360], "gd-dvwa-db": [252, 485],
-  "gd-ssh": [440, 180], "gd-redis": [440, 300], "gd-postgres": [440, 420],
+  "gd-kali": [115, 280],
+  "gd-dvwa": [430, 130], "gd-juice": [430, 230], "gd-cve": [430, 330], "gd-dvwa-db": [430, 430],
+  "gd-ssh": [765, 170], "gd-redis": [765, 280], "gd-postgres": [765, 390],
 };
 const LINKS = [["gd-kali", "gd-dvwa"], ["gd-kali", "gd-juice"], ["gd-kali", "gd-cve"], ["gd-dvwa", "gd-dvwa-db"],
   ["gd-dvwa", "gd-ssh"], ["gd-dvwa", "gd-redis"], ["gd-dvwa", "gd-postgres"]];
+const STATUS = { none: "", detected: "DETECTED", judged: "SHIELD" };
 const mapNodes = {}, mapEdges = {};
-let edgeLayer = null;
+let edgeLayer = null, fxLayer = null;
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function initMap() {
   const svg = $("map");
-  const defs = sv("defs", {}, sv("filter", { id: "glow", x: "-50%", y: "-50%", width: "200%", height: "200%" },
-    sv("feGaussianBlur", { stdDeviation: "4" })));
-  svg.append(defs);
+  svg.append(sv("defs", {},
+    sv("filter", { id: "glow", x: "-80%", y: "-80%", width: "260%", height: "260%" }, sv("feGaussianBlur", { stdDeviation: "5" })),
+    sv("pattern", { id: "grid", width: 30, height: 30, patternUnits: "userSpaceOnUse" },
+      sv("path", { d: "M30 0H0V30", class: "gridline" }))));
+  svg.append(sv("rect", { x: 0, y: 0, width: 900, height: 520, fill: "url(#grid)" }));
+  // The dome over everything Golden Dome watches (dmz + internal).
+  svg.append(sv("path", { id: "dome", class: "dome", d: "M290,505 C290,-20 890,-20 890,505" }),
+    sv("text", { class: "dome-label", x: 590, y: 52, "text-anchor": "middle" }, "GOLDEN DOME"));
   for (const z of ZONES) {
-    svg.append(sv("g", { class: "zone" }, sv("rect", { x: z.x, y: 14, width: z.w, height: 556, rx: 8 }),
-      sv("text", { x: z.x + 8, y: 30 }, z.name)));
+    svg.append(sv("g", { class: "zone" }, sv("rect", { x: z.x, y: 70, width: z.w, height: 430, rx: 10 }),
+      sv("text", { x: z.x + 12, y: 90 }, z.name)));
   }
   const links = sv("g", {});
   for (const [a, b] of LINKS) {
     const [x1, y1] = POS[a], [x2, y2] = POS[b];
     links.append(sv("line", { class: "link", x1, y1, x2, y2 }));
   }
-  svg.append(links);
   edgeLayer = sv("g", {});
-  svg.append(edgeLayer);
+  fxLayer = sv("g", {});
+  svg.append(links, edgeLayer);
   for (const [name, [x, y]] of Object.entries(POS)) {
-    const cnt = sv("text", { class: "cnt", x: x + 13, y: y + 15 });
-    const label = sv("text", { x: x + 13, y: y + 4 }, name.replace(/^gd-/, ""));
+    const label = sv("text", { class: "nm", x, y: y + 36, "text-anchor": "middle" }, name.replace(/^gd-/, ""));
+    const stat = sv("text", { class: "st", x, y: y + 49, "text-anchor": "middle" });
     const title = sv("title", {}, name);
     const g = sv("g", { class: "node down" },
-      sv("circle", { class: "halo", cx: x, cy: y, r: 13, filter: "url(#glow)" }),
-      sv("circle", { class: "core", cx: x, cy: y, r: 8 }), label, cnt, title);
+      sv("circle", { class: "halo", cx: x, cy: y, r: 24, filter: "url(#glow)" }),
+      sv("circle", { class: "ring", cx: x, cy: y, r: 18 }),
+      sv("path", { class: "shield", d: `M${x - 23},${y + 5} A23,23 0 0 1 ${x + 23},${y + 5}` }),
+      sv("circle", { class: "core", cx: x, cy: y, r: 11 }), label, stat, title);
+    g.addEventListener("click", () => { const id = mapNodes[name].caseId; if (id) openCase(id); });
     svg.append(g);
-    mapNodes[name] = { g, cnt, title };
+    mapNodes[name] = { g, stat, title, caseId: null, defense: "none" };
   }
+  svg.append(fxLayer);
+  loop();
+  calm.addEventListener("change", loop);
 }
 
 function renderNodes(list) {
+  let shielded = 0;
   for (const n of list) {
     const m = mapNodes[n.name];
     if (!m) continue;
-    const hot = n.alerts_15m > 0, running = n.state === "running";
-    m.g.setAttribute("class", `node ${hot ? "hot" : running ? "running" : "down"}`);
-    m.cnt.textContent = hot ? `▲ ${n.alerts_15m}` : running ? "" : n.state;
-    m.title.textContent = `${n.name} · ${n.zone} · ${n.state}${n.status ? " (" + n.status + ")" : ""} · ${n.alerts_15m} alerts in 15m`;
+    const hot = n.alerts_15m > 0, running = n.state === "running", attacker = n.zone === "attacker";
+    m.caseId = n.case_id; m.defense = attacker ? "none" : n.defense; // the dome guards targets, not the attacker
+    if (m.defense === "judged") shielded++;
+    m.g.setAttribute("class", `node ${running ? "running" : "down"}${hot ? " hot" : ""} def-${m.defense}` +
+      `${attacker ? " attacker" : ""}${n.case_id ? " clickable" : ""}`);
+    if (attacker) {
+      m.stat.textContent = (hot ? `ATTACKING ▲${n.alerts_15m}` : running ? "" : n.state) + (n.verdict ? ` · FLAGGED ${n.verdict}` : "");
+    } else {
+      m.stat.textContent = hot ? `UNDER ATTACK ▲${n.alerts_15m}` + (STATUS[n.defense] ? ` · ${STATUS[n.defense]}` : "")
+        : n.defense === "judged" ? `SHIELD · ${n.verdict}` : n.defense === "detected" ? "DETECTED" : running ? "" : n.state;
+    }
+    m.title.textContent = `${n.name} · ${n.zone} · ${n.state}${n.status ? " (" + n.status + ")" : ""} · ${n.alerts_15m} alerts in 15m` +
+      (n.case_id ? ` · case #${n.case_id} (${n.verdict || "awaiting triage"}) · click to open` : "");
   }
+  $("dome").setAttribute("class", `dome${shielded ? " lit" : ""}`);
 }
 
 function renderPaths(edges) {
@@ -192,15 +216,60 @@ function renderPaths(edges) {
       // Bend the curve sideways so a->b and b->a don't overlap.
       const mx = (x1 + x2) / 2 - (y2 - y1) * 0.18, my = (y1 + y2) / 2 + (x2 - x1) * 0.18;
       const path = sv("path", { class: "edge", d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}` });
-      const label = sv("text", { class: "edge-label", x: mx, y: my - 4, "text-anchor": "middle" });
+      const label = sv("text", { class: "edge-label", x: mx, y: my - 6, "text-anchor": "middle" });
       const g = sv("g", {}, path, label);
       edgeLayer.append(g);
-      m = mapEdges[key] = { g, path, label };
+      m = mapEdges[key] = { g, path, label, dst: e.dst, next: 0 };
     }
+    m.count = e.count;
     m.path.setAttribute("stroke-width", (1.5 + Math.min(e.count, 30) / 6).toFixed(1));
     m.label.textContent = `×${e.count}`;
   }
   for (const [key, m] of Object.entries(mapEdges)) if (!seen.has(key)) { m.g.remove(); delete mapEdges[key]; }
+}
+
+// Shots fly along live attack paths; each lands as an impact on the target (gold if Golden Dome has judged it).
+const shots = [];
+let looping = false;
+function loop() { if (!looping) { looping = true; requestAnimationFrame(animate); } }
+function animate(t) {
+  if (!calm.matches && !document.hidden) {
+    for (const m of Object.values(mapEdges)) {
+      if (t >= m.next) {
+        const dot = sv("circle", { class: "shot", r: 4 });
+        fxLayer.append(dot);
+        shots.push({ m, dot, t0: t, len: m.path.getTotalLength() });
+        m.next = t + Math.max(350, 1800 / Math.min(m.count || 1, 6));
+      }
+    }
+  }
+  for (let i = shots.length - 1; i >= 0; i--) {
+    const s = shots[i], k = (t - s.t0) / 900;
+    if (k >= 1 || calm.matches || !s.m.path.isConnected) {  // path gone: its edge left the board
+      s.dot.remove();
+      shots.splice(i, 1);
+      if (k >= 1 && !calm.matches) impact(s.m.dst, t);
+      continue;
+    }
+    const p = s.m.path.getPointAtLength(s.len * k);
+    s.dot.setAttribute("cx", p.x.toFixed(1));
+    s.dot.setAttribute("cy", p.y.toFixed(1));
+  }
+  for (const b of [...fxLayer.querySelectorAll(".impact")]) {
+    const k = (t - Number(b.dataset.t0)) / 600;
+    if (k >= 1) b.remove();
+    else { b.setAttribute("r", (12 + 26 * k).toFixed(1)); b.setAttribute("opacity", (1 - k).toFixed(2)); }
+  }
+  // Reduced motion: stop the frame loop once leftovers are cleared; loop() restarts it if that changes.
+  if (calm.matches && !shots.length && !fxLayer.querySelector(".impact")) { looping = false; return; }
+  requestAnimationFrame(animate);
+}
+
+function impact(node, t) {
+  const [x, y] = POS[node];
+  const ring = sv("circle", { class: `impact${mapNodes[node].defense === "judged" ? " shielded" : ""}`, cx: x, cy: y, r: 12 });
+  ring.dataset.t0 = String(t);
+  fxLayer.append(ring);
 }
 
 // ---------- stream ----------
@@ -298,11 +367,12 @@ function renderCases(list) {
 function s1Kpis(d, err) {
   if (err) {
     for (const k of ["k-s1", "k-ttd", "k-ttt"]) kpi(k, "–", `coverage error: ${err}`, "hot");
-  } else if (!d.run || d.incomplete) {
-    kpi("k-s1", d.run ? "…" : "–", d.run ? `run ${d.run} in progress or aborted` : "no S1 run yet");
+  } else if (!d.run) {
+    kpi("k-s1", d.incomplete_run ? "…" : "–", d.incomplete_run ? `run ${d.incomplete_run} in progress or aborted` : "no S1 run yet");
     kpi("k-ttd", "–"); kpi("k-ttt", "–");
   } else {
-    kpi("k-s1", `${d.caught}/${d.total}`, `run ${d.run}`, d.caught === d.total ? "good" : "hot");
+    kpi("k-s1", `${d.caught}/${d.total}`, d.incomplete_run ? `run ${d.run} · newer run ${d.incomplete_run} unfinished` : `run ${d.run}`,
+      d.caught === d.total ? "good" : "hot");
     kpi("k-ttd", fmtDur(d.median_ttd_s), `over ${d.caught} detected step(s)`);
     // Only alerts-index detections become cases; say how many steps the median covers.
     kpi("k-ttt", fmtDur(d.median_ttt_s), `${d.triaged}/${d.triageable} alert steps triaged · ${d.total - d.triageable} archive-only`);
@@ -323,15 +393,13 @@ async function loadCoverage() {
 
 function renderCoverage(d) {
   if (!changed("p-s1", d)) return;
-  $("s1-run").textContent = !d.run ? "" : d.incomplete ? `run ${d.run} · incomplete` : `run ${d.run} · ${d.caught}/${d.total} caught`;
+  const newer = d.incomplete_run ? ` · newer run ${d.incomplete_run} in progress or aborted` : "";
+  $("s1-run").textContent = d.run ? `run ${d.run} · ${d.caught}/${d.total} caught${newer}` : newer.slice(3);
   const steps = $("s1-steps"), tiles = $("s1-tiles");
   if (!d.run) {
-    steps.replaceChildren(el("div", { class: "empty" }, "No S1 run yet. Run make s1 to score detection here."));
-    tiles.replaceChildren();
-    return;
-  }
-  if (d.incomplete) {
-    steps.replaceChildren(el("div", { class: "empty" }, `Run ${d.run} has not recorded every step yet (in progress, or aborted). Scores appear when it finishes.`));
+    steps.replaceChildren(el("div", { class: "empty" }, d.incomplete_run
+      ? `Run ${d.incomplete_run} has not recorded every step yet (in progress, or aborted). Scores appear when it finishes.`
+      : "No S1 run yet. Run make s1 to score detection here."));
     tiles.replaceChildren();
     return;
   }

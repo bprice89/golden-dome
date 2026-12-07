@@ -133,3 +133,25 @@ def test_paths_skip_self_and_non_nodes(conn, settings):
 def test_paths_without_lab_is_error_not_empty(client):
     # An empty map would look like "no attack"; without lab data the panel must show an error.
     assert client.get("/api/paths").status_code == 502
+
+
+def test_node_cases_give_defense_state(conn, settings):
+    from gd.mission.queries import node_cases
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 0), {})], settings)
+    ingest_findings(conn, [(falco("gd-ssh", 0), {})], settings)
+    triage_case(conn, 1, FakeLLM(note(ids, "malicious")), settings)
+    conn.commit()
+    nc = node_cases(conn)
+    assert (nc["gd-dvwa"]["case_id"], nc["gd-dvwa"]["verdict"]) == (1, "malicious")
+    assert (nc["gd-ssh"]["case_id"], nc["gd-ssh"]["verdict"]) == (2, None)  # detected, not judged yet
+    assert "gd-redis" not in nc
+
+
+def test_node_cases_newest_case_wins(conn, settings):
+    from gd.mission.queries import node_cases
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 0), {})], settings)
+    triage_case(conn, 1, FakeLLM(note(ids, "malicious")), settings)
+    ingest_findings(conn, [(falco("gd-dvwa", 120), {})], settings)  # 2 h later: a new case on the same asset
+    conn.commit()
+    assert conn.execute("SELECT count(*) AS n FROM cases").fetchone()["n"] == 2
+    assert node_cases(conn)["gd-dvwa"] == {"case_id": 2, "verdict": None}

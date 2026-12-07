@@ -1,4 +1,5 @@
-"""Static checks on the mission control page (no browser): no data in innerHTML, nothing remote, motion opt-out."""
+"""Static checks on the mission control and attack console pages (no browser): no data parsed as HTML,
+nothing remote, motion opt-out, nothing CSP would silently drop."""
 import re
 from pathlib import Path
 
@@ -7,43 +8,51 @@ from starlette.testclient import TestClient
 
 from gd.mission.app import create_app
 
-STATIC = Path(__file__).resolve().parents[2] / "gd" / "mission" / "static"
+GD = Path(__file__).resolve().parents[2] / "gd"
+STATIC = GD / "mission" / "static"
+PAGES = pytest.mark.parametrize("static", [STATIC, GD / "attack" / "static"], ids=["mission", "attack"])
 
 
-def _js() -> str:
-    return (STATIC / "app.js").read_text()
+def _js(static: Path = STATIC) -> str:
+    return (static / "app.js").read_text()
 
 
-def test_app_js_never_parses_html():
+@PAGES
+def test_app_js_never_parses_html(static):
     # Every API string goes in as a text node. Nothing in app.js may parse markup at all.
-    js = _js()
+    js = _js(static)
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser",
                  "createContextualFragment", "setHTML", "eval(", "new Function"):
         assert sink not in js, sink
 
 
-def test_no_executable_or_url_attributes():
+@PAGES
+def test_no_executable_or_url_attributes(static):
     # el()/sv() attribute keys: no on* handlers, no href/src (an API string there could navigate or load).
-    js = _js()
+    js = _js(static)
     assert not re.search(r"""[{,]\s*["']?(on[a-z]+|href|xlink:href|src|srcdoc|action|formaction)["']?\s*:""", js)
     assert not re.search(r"setAttribute\(\s*[\"'](on[a-z]+|href|src)", js)
 
 
-def test_no_remote_assets():
-    for f in STATIC.iterdir():
+@PAGES
+def test_no_remote_assets(static):
+    for f in static.iterdir():
         # The SVG XML namespace name is an identifier, never fetched.
-        assert not re.search(r"https?://(?!www\.w3\.org/2000/svg\b)", f.read_text()), f.name
+        # Allowed: the SVG namespace name (never fetched) and links to the sibling local console.
+        assert not re.search(r"https?://(?!www\.w3\.org/2000/svg\b|127\.0\.0\.1:89\d\d/)", f.read_text()), f.name
 
 
-def test_reduced_motion_respected():
-    css = (STATIC / "style.css").read_text()
+@PAGES
+def test_reduced_motion_respected(static):
+    css = (static / "style.css").read_text()
     block = css[css.index("prefers-reduced-motion"):]
     assert "animation: none" in block and "transition: none" in block
 
 
-def test_no_inline_script_or_handlers():
+@PAGES
+def test_no_inline_script_or_handlers(static):
     # CSP default-src 'self' blocks inline script; keep the page working under it.
-    html = (STATIC / "index.html").read_text()
+    html = (static / "index.html").read_text()
     assert not re.search(r"<script(?![^>]*\bsrc=)", html) and not re.search(r"\son[a-z]+=", html)
 
 
@@ -55,7 +64,8 @@ def test_index_served(mission_settings):
         assert TestClient(create_app(mission_settings), base_url="http://127.0.0.1").get(asset).status_code == 200
 
 
-def test_no_inline_style_attributes():
+@PAGES
+def test_no_inline_style_attributes(static):
     # CSP default-src 'self' drops style="" attributes; position via element.style instead.
-    assert not re.search(r"""["']?style["']?\s*:""", _js()) and 'setAttribute("style"' not in _js()
-    assert not re.search(r"\sstyle=", (STATIC / "index.html").read_text())
+    assert not re.search(r"""["']?style["']?\s*:""", _js(static)) and 'setAttribute("style"' not in _js(static)
+    assert not re.search(r"\sstyle=", (static / "index.html").read_text())

@@ -42,9 +42,14 @@ def load_expected(path: Path = EXPECTED) -> dict:
     return yaml.safe_load(path.read_text())
 
 
+def runs(runs_dir: Path = RUNS_DIR) -> list[Path]:
+    """Run dirs with a steps file, oldest first."""
+    return sorted(p.parent for p in runs_dir.glob("*/steps.jsonl"))
+
+
 def latest_run(runs_dir: Path = RUNS_DIR) -> Path | None:
-    runs = sorted(p.parent for p in runs_dir.glob("*/steps.jsonl"))
-    return runs[-1] if runs else None
+    rs = runs(runs_dir)
+    return rs[-1] if rs else None
 
 
 def load_steps(run: Path) -> list[dict]:

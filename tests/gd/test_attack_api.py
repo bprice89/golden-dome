@@ -1,0 +1,189 @@
+"""Attack console: launches only allowlisted scenarios, one at a time, and only from its own page."""
+import time
+
+import pytest
+from starlette.testclient import TestClient
+
+from gd.attack.app import create_app
+
+H = {"X-GD-Attack": "1", "Origin": "http://127.0.0.1:8901"}
+
+
+@pytest.fixture
+def scenario(tmp_path):
+    # Fake scenario: logs, records two steps in a run dir like scenarios/S1/run.sh does, then waits.
+    runs = tmp_path / "runs"
+    script = tmp_path / "run.sh"
+    script.write_text(f"""#!/usr/bin/env bash
+set -e
+d="${{GD_RUN_DIR:-{runs}/$(date -u +%Y%m%dT%H%M%SZ)}}"; mkdir -p "$d"
+echo "[s1] starting"
+echo '{{"name":"a","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
+echo "[s1] step a done"
+sleep "${{FAKE_SLEEP:-0.3}}"
+echo '{{"name":"b","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
+echo "[s1] done"
+""")
+    return {"S1": {"title": "Web exploit to internal pivot", "script": script, "runs": runs,
+                   "steps": [{"name": "a", "technique": "T1", "host": "h"}, {"name": "b", "technique": "T2", "host": "h"}]}}
+
+
+@pytest.fixture
+def client(scenario, tmp_path):
+    return TestClient(create_app(scenario, log_dir=tmp_path / "logs"), base_url="http://127.0.0.1:8901")
+
+
+def _wait_done(client, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        s = client.get("/api/status").json()
+        if not s["running"]:
+            return s
+        time.sleep(0.05)
+    raise AssertionError("scenario never finished")
+
+
+def test_lists_scenarios(client):
+    (s,) = client.get("/api/scenarios").json()
+    assert (s["id"], s["title"], [x["name"] for x in s["steps"]]) == ("S1", "Web exploit to internal pivot", ["a", "b"])
+
+
+def test_run_reports_progress_and_result(client):
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    s = _wait_done(client)
+    assert (s["scenario"], s["exit_code"]) == ("S1", 0)
+    assert "[s1] done" in s["log"] and [x["name"] for x in s["steps"]] == ["a", "b"]
+
+
+def test_one_run_at_a_time(client, monkeypatch):
+    monkeypatch.setenv("FAKE_SLEEP", "3")
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    assert client.post("/api/run/S1", headers=H).status_code == 409
+    assert client.post("/api/stop", headers=H).status_code == 200
+    s = _wait_done(client, timeout=5)
+    assert s["exit_code"] != 0 and s["stopped"] is True
+
+
+def test_unknown_scenario_404(client):
+    assert client.post("/api/run/S9", headers=H).status_code == 404
+    assert client.post("/api/run/..%2F..%2Fbin%2Fsh", headers=H).status_code in (404, 405)  # never a route
+    assert client.get("/api/status").json()["running"] is False
+
+
+def test_post_needs_own_page(client):
+    # Another web page can't trigger an attack: custom header forces a CORS preflight we never answer,
+    # and a foreign Origin is refused outright.
+    assert client.post("/api/run/S1").status_code == 403
+    assert client.post("/api/run/S1", headers={**H, "Origin": "http://evil.example"}).status_code == 403
+    assert client.post("/api/run/S1", headers={"Origin": "http://127.0.0.1:8901"}).status_code == 403
+    assert client.get("/api/status").json()["running"] is False
+
+
+def test_foreign_host_rejected(scenario, tmp_path):
+    c = TestClient(create_app(scenario, log_dir=tmp_path / "logs"), base_url="http://evil.example")
+    assert c.get("/api/status").status_code == 400
+
+
+def test_status_before_any_run(client):
+    s = client.get("/api/status").json()
+    assert (s["running"], s["scenario"], s["log"], s["steps"]) == (False, None, "", [])
+
+
+def test_security_headers_and_page(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "ATTACK CONSOLE" in r.text
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert client.options("/api/run/S1").status_code == 405  # no CORS preflight answer
+
+
+def test_stop_needs_own_page_too(client, monkeypatch):
+    monkeypatch.setenv("FAKE_SLEEP", "3")
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    for bad in ({}, {"Origin": "http://127.0.0.1:8901"}, {**H, "Origin": "null"}):
+        assert client.post("/api/stop", headers=bad).status_code == 403
+    assert client.get("/api/status").json()["running"] is True
+    assert client.post("/api/stop", headers=H).status_code == 200
+
+
+def test_origin_must_be_this_console(client):
+    for origin in ("null", "http://127.0.0.1:8900", "http://127.0.0.1:8901/x", "http://127.0.0.1"):
+        assert client.post("/api/run/S1", headers={**H, "Origin": origin}).status_code == 403, origin
+    assert client.get("/api/run/S1").status_code in (404, 405)  # falls through to the static mount
+    assert client.get("/api/status").json()["running"] is False
+
+
+def test_localhost_origin_accepted(scenario, tmp_path):
+    c = TestClient(create_app(scenario, log_dir=tmp_path / "logs"), base_url="http://localhost:8901")
+    assert c.post("/api/run/S1", headers={**H, "Origin": "http://localhost:8901"}).status_code == 202
+    _wait_done(c)
+
+
+def test_stop_after_exit_is_409_not_500(client):
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    _wait_done(client)
+    assert client.post("/api/stop", headers=H).status_code == 409
+
+
+def test_steps_come_from_this_launch_only(client, scenario):
+    # A newer run started elsewhere (e.g. `make s1` in a terminal) must not show up as this launch's steps.
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    s = _wait_done(client)
+    other = scenario["S1"]["runs"] / "29991231T235959Z"
+    other.mkdir(parents=True)
+    (other / "steps.jsonl").write_text('{"name":"zzz"}\n')
+    assert [x["name"] for x in client.get("/api/status").json()["steps"]] == ["a", "b"]
+    assert s["run_dir"] and (scenario["S1"]["runs"] / s["run_dir"]).exists()
+
+
+def test_quick_relaunch_keeps_both_logs(client, tmp_path, monkeypatch):
+    import gd.attack.app as appmod
+    monkeypatch.setattr(appmod.time, "strftime", lambda *a: "20261207T120000Z")  # both launches in one second
+    for _ in range(2):
+        assert client.post("/api/run/S1", headers=H).status_code == 202
+        _wait_done(client)
+    assert len(list((tmp_path / "logs").glob("S1-*.log"))) == 2
+    assert sorted(d.name for d in (tmp_path / "runs").iterdir()) == ["20261207T120000Z", "20261207T120000Z-1"]
+
+
+def test_stop_race_with_exited_unreaped_leader(tmp_path, monkeypatch):
+    # Script exits between running() and killpg: macOS raises PermissionError on a zombie leader's group.
+    import subprocess
+    from gd.attack.app import Runner
+    r = Runner(tmp_path)
+    r.proc = subprocess.Popen(["true"], start_new_session=True)
+    time.sleep(0.3)  # exited, not reaped
+    monkeypatch.setattr(Runner, "running", lambda self: True)
+    assert r.stop() is False and r.stopped is False
+    r.proc.wait()
+
+
+def test_stop_kills_children_that_ignore_term(scenario, tmp_path, monkeypatch):
+    import os
+    import gd.attack.app as appmod
+    monkeypatch.setattr(appmod, "KILL_GRACE_S", 0.5)
+    pidf = tmp_path / "child.pid"
+    script = tmp_path / "stubborn.sh"
+    script.write_text(f"( trap '' TERM; exec sleep 30 ) & echo $! > {pidf}; wait\n")
+    sc = {"S1": {**scenario["S1"], "script": script}}
+    c = TestClient(create_app(sc, log_dir=tmp_path / "logs"), base_url="http://127.0.0.1:8901")
+    assert c.post("/api/run/S1", headers=H).status_code == 202
+    deadline = time.monotonic() + 5
+    while not (pidf.exists() and pidf.read_text().strip()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    child = int(pidf.read_text())
+    assert c.post("/api/stop", headers=H).status_code == 200
+    _wait_done(c)
+    assert c.post("/api/run/S1", headers=H).status_code == 409  # old chain still being put down
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("TERM-ignoring child survived Stop")
+    deadline = time.monotonic() + 5
+    while c.post("/api/run/S1", headers=H).status_code == 409 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    c.post("/api/stop", headers=H)
