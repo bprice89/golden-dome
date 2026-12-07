@@ -60,6 +60,10 @@ function tickMeta() {
     else meta.textContent = p.ok ? `updated ${ago(p.ok)}` : "loading…";
   }
   $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false });
+  const ps = Object.values(panels), bad = ps.filter((p) => p.err || p.pathsErr).length;
+  const conn = $("conn");
+  conn.className = `conn ${bad < ps.length ? "ok" : "bad"}`;
+  conn.textContent = ps.length && bad === ps.length ? "offline" : !ps.some((p) => p.ok) ? "connecting…" : bad ? "degraded" : "live";
 }
 
 async function getJSON(url) {
@@ -113,21 +117,10 @@ function kpi(id, value, small, cls) {
 function renderScore(d) {
   kpi("k-alerts", d.alerts_1h);
   kpi("k-cases", d.open_cases, null, d.open_cases > 0 ? "hot" : null);
-  if (d.coverage_error) {
-    kpi("k-s1", "–", `coverage error: ${d.coverage_error}`, "hot");
-  } else if (!d.run) {
-    kpi("k-s1", "–", "no S1 run yet");
-  } else if (d.incomplete) {
-    kpi("k-s1", "…", `run ${d.run} in progress or aborted`);
-  } else {
-    kpi("k-s1", `${d.caught}/${d.total}`, `run ${d.run}`, d.caught === d.total ? "good" : "hot");
-  }
-  kpi("k-ttd", d.coverage_error ? "–" : fmtDur(d.median_ttd_s));
-  kpi("k-ttt", d.coverage_error ? "–" : fmtDur(d.median_ttt_s));
   const q = d.queue || {};
   kpi("k-queue", `${q.pending ?? "–"} / ${q.running ?? "–"} / ${q.dead ?? "–"}`, q.dead > 0 ? `${q.dead} dead job(s)` : null,
       q.dead > 0 ? "hot" : null);
-  if (d.audit_ok) kpi("k-audit", "✓ intact", "hash chain verified", "good");
+  if (d.audit_ok) kpi("k-audit", "✓ intact", `hash chain verified ${fmtDur(d.audit_checked_s)} ago`, "good");
   else kpi("k-audit", "✗ broken", `first bad entry: ${d.audit_broken_at ?? "?"}`, "hot");
 }
 
@@ -301,6 +294,33 @@ function renderCases(list) {
 
 // ---------- S1 coverage ----------
 
+// S1 KPIs come from /api/coverage (the scoreboard never waits on the indexer).
+function s1Kpis(d, err) {
+  if (err) {
+    for (const k of ["k-s1", "k-ttd", "k-ttt"]) kpi(k, "–", `coverage error: ${err}`, "hot");
+  } else if (!d.run || d.incomplete) {
+    kpi("k-s1", d.run ? "…" : "–", d.run ? `run ${d.run} in progress or aborted` : "no S1 run yet");
+    kpi("k-ttd", "–"); kpi("k-ttt", "–");
+  } else {
+    kpi("k-s1", `${d.caught}/${d.total}`, `run ${d.run}`, d.caught === d.total ? "good" : "hot");
+    kpi("k-ttd", fmtDur(d.median_ttd_s), `over ${d.caught} detected step(s)`);
+    // Only alerts-index detections become cases; say how many steps the median covers.
+    kpi("k-ttt", fmtDur(d.median_ttt_s), `${d.triaged}/${d.triageable} alert steps triaged · ${d.total - d.triageable} archive-only`);
+  }
+}
+
+async function loadCoverage() {
+  try {
+    const d = await getJSON("/api/coverage");
+    s1Kpis(d);
+    renderCoverage(d);
+    markOk("p-s1");
+  } catch (e) {
+    s1Kpis(null, e.message || String(e));
+    markErr("p-s1", e.message || String(e));
+  }
+}
+
 function renderCoverage(d) {
   if (!changed("p-s1", d)) return;
   $("s1-run").textContent = !d.run ? "" : d.incomplete ? `run ${d.run} · incomplete` : `run ${d.run} · ${d.caught}/${d.total} caught`;
@@ -319,7 +339,8 @@ function renderCoverage(d) {
     el("div", { class: "tech" }, s.technique, s.detected ? " ✓" : " ✗ missed"),
     el("div", { class: "nm" }, s.name),
     el("div", { class: "tm" }, `${fmtTime(s.start)} · ${s.host}`),
-    el("div", { class: "tm" }, "detect ", el("b", {}, fmtDur(s.ttd_s)), " · triage ", el("b", {}, fmtDur(s.ttt_s))))));
+    el("div", { class: "tm" }, "detect ", el("b", {}, fmtDur(s.ttd_s)), " · triage ",
+      el("b", {}, s.detected && !s.alert ? "n/a (no alert)" : fmtDur(s.ttt_s))))));
   const byTech = new Map();
   for (const s of d.steps) {
     const t = byTech.get(s.technique) || { hit: false, names: [] };
@@ -452,22 +473,20 @@ async function showPrompt(stepId, pre) {
 
 // ---------- loop ----------
 
-async function poll() {
-  const results = await Promise.all([
-    load("p-score", "/api/scoreboard", renderScore),
-    load("p-map", "/api/nodes", renderNodes),
-    loadStream(),
-    load("p-cases", "/api/cases", renderCases),
-    load("p-s1", "/api/coverage", renderCoverage),
-    loadPaths(),
-    loadDrawer(),
-  ]);
-  const okCount = results.slice(0, 5).filter(Boolean).length;
-  const conn = $("conn");
-  conn.className = `conn ${okCount ? "ok" : "bad"}`;
-  conn.textContent = okCount === 5 ? "live" : okCount ? "degraded" : "offline";
-  tickMeta();
-  setTimeout(poll, POLL_MS);
+// Each panel polls on its own loop, so one slow dependency never delays the others.
+function every(fn) {
+  const run = async () => { await fn(); tickMeta(); setTimeout(run, POLL_MS); };
+  run();
+}
+
+function startPolling() {
+  every(() => load("p-score", "/api/scoreboard", renderScore));
+  every(() => load("p-map", "/api/nodes", renderNodes));
+  every(loadPaths);
+  every(loadStream);
+  every(() => load("p-cases", "/api/cases", renderCases));
+  every(loadCoverage);
+  every(loadDrawer);
 }
 
 // Paths share the map panel: a failure there marks the map as not live too.
@@ -490,7 +509,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && drawer.id !== null) closeDrawer(); });
   setInterval(tickMeta, 1000);
   tickMeta();
-  poll();
+  startPolling();
   const deep = /^#case=(\d+)$/.exec(location.hash); // link straight to a case drawer
   if (deep) openCase(Number(deep[1]));
 });

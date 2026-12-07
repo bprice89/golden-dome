@@ -8,6 +8,7 @@ LAB_NETWORKS = ("gd-attacker", "gd-dmz", "gd-internal")
 # Lab nodes and the zone each is drawn in (its most exposed network; see lab/compose/lab.yml).
 NODES = {"gd-kali": "attacker", "gd-dvwa": "dmz", "gd-juice": "dmz", "gd-cve": "dmz", "gd-dvwa-db": "dmz",
          "gd-ssh": "internal", "gd-redis": "internal", "gd-postgres": "internal"}
+FAIL_TTL = 10  # seconds a lab failure is remembered
 KEY = Path.home() / ".ssh" / "gd_lab_inspect"
 
 
@@ -51,9 +52,14 @@ class LabInspector:
 
     def _cached(self, key: str, ttl: float, fn):
         t, v = self._cache.get(key, (0.0, None))
-        if v is None or time.monotonic() - t > ttl:
-            v = fn()
+        if v is None or time.monotonic() - t > (FAIL_TTL if isinstance(v, LabUnavailable) else ttl):
+            try:
+                v = fn()
+            except LabUnavailable as e:
+                v = e  # cached briefly: a hung VM must not cost a 10 s ssh attempt on every poll
             self._cache[key] = (time.monotonic(), v)
+        if isinstance(v, LabUnavailable):
+            raise LabUnavailable(str(v))  # fresh object: don't grow the cached one's traceback
         return v
 
     def ps(self) -> dict[str, dict]:

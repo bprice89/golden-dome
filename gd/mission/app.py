@@ -22,6 +22,7 @@ from gd.connectors.wazuh import WazuhConnector
 from gd.mission import queries
 from gd.mission.lab import NODES, LabInspector, LabUnavailable
 from gd.scenarios import s1
+from gd.store import audit
 
 STATIC = Path(__file__).parent / "static"
 # Everything is served locally; no inline script, no remote assets, no framing.
@@ -80,6 +81,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         return deco
 
     cov_cache: dict = {}
+    audit_cache: dict = {}
     cov_lock = threading.Lock()  # one scoring pass at a time; concurrent polls wait and reuse its result
 
     def coverage_data(conn, wait_s: float = 5) -> dict:
@@ -104,7 +106,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
 
     def _score_latest(conn) -> dict:
         empty = {"run": None, "incomplete": False, "steps": [], "caught": 0, "total": 0,
-                 "median_ttd_s": None, "median_ttt_s": None}
+                 "median_ttd_s": None, "median_ttt_s": None, "triaged": 0, "triageable": 0}
         run = s1.latest_run(runs_dir or s1.RUNS_DIR)
         if run is None:
             return empty
@@ -115,27 +117,29 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         dvwa_ip = s1.load_dvwa_ip(run) or lab.addresses()["gd-internal"]["gd-dvwa"]
         steps = []
         for r in s1.score(steps_in, expected, wazuh.search, dvwa_ip):
-            t = queries.first_ok_triage(conn, r.doc_id) if r.doc_id else None
+            # Only alerts-index docs become store alerts; archive-only detections have nothing to triage.
+            alert = bool(r.doc_index and r.doc_index.startswith("wazuh-alerts"))
+            t = queries.first_ok_triage(conn, r.doc_id) if alert else None
             steps.append({"name": r.name, "technique": r.technique, "host": r.host, "start": r.start,
-                          "detected": r.detected, "ttd_s": r.ttd_s,
+                          "detected": r.detected, "alert": alert, "ttd_s": r.ttd_s,
                           "ttt_s": (t - r.start).total_seconds() if t else None})
 
         def med(k):
             xs = [s[k] for s in steps if s[k] is not None]
             return statistics.median(xs) if xs else None
         return {**empty, "run": run.name, "steps": steps, "caught": sum(s["detected"] for s in steps),
-                "total": len(steps), "median_ttd_s": med("ttd_s"), "median_ttt_s": med("ttt_s")}
+                "total": len(steps), "median_ttd_s": med("ttd_s"), "median_ttt_s": med("ttt_s"),
+                "triaged": sum(s["ttt_s"] is not None for s in steps), "triageable": sum(s["alert"] for s in steps)}
 
     @route("/api/scoreboard")
     def scoreboard(request):
+        # DB tiles only: S1 numbers come from /api/coverage, so a slow indexer never holds these up.
         with db() as c:
-            out = queries.scoreboard_db(c)
-            try:
-                cov = coverage_data(c, wait_s=0)  # never hold the DB tiles behind a slow indexer
-                out.update({k: cov[k] for k in ("run", "incomplete", "caught", "total", "median_ttd_s", "median_ttt_s")})
-            except Exception as e:  # DB numbers still show; the S1 tiles show the error
-                out["coverage_error"] = type(e).__name__
-            return _json(out)
+            if time.monotonic() - audit_cache.get("t", -1e9) >= 30:  # full re-hash; grows with the log
+                audit_cache.update(t=time.monotonic(), chain=audit.verify_chain(c))
+            out = queries.scoreboard_db(c, audit_cache["chain"])
+        out["audit_checked_s"] = round(time.monotonic() - audit_cache["t"], 1)
+        return _json(out)
 
     @route("/api/coverage")
     def coverage(request):

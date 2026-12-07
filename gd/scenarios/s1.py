@@ -25,6 +25,7 @@ class StepScore:
     first_seen: datetime | None
     ttd_s: float | None
     doc_id: str | None  # matched Wazuh doc, so callers can find the alert it became
+    doc_index: str | None = None  # index pattern it matched in: only alerts-index docs become store alerts
 
 
 def parse_ts(ts: str) -> datetime:
@@ -106,10 +107,10 @@ def score(steps: list[dict], expected: dict, search: Search, dvwa_ip: str) -> li
     out = []
     for i, st in enumerate(steps):
         e = spec[st["name"]]
-        hits = [d for idx, q in step_queries(steps, i, e["expect_any"], dvwa_ip) for d in search(idx, q)[:1]]
-        first = min(hits, key=lambda d: parse_ts(d["@timestamp"]), default=None)
+        hits = [(idx, d) for idx, q in step_queries(steps, i, e["expect_any"], dvwa_ip) for d in search(idx, q)[:1]]
+        idx, first = min(hits, key=lambda h: parse_ts(h[1]["@timestamp"]), default=(None, None))
         start = parse_ts(st["start"])
         seen = parse_ts(first["@timestamp"]) if first else None
         out.append(StepScore(st["name"], e["technique"], e["host"], start, first is not None, seen,
-                             (seen - start).total_seconds() if seen else None, first["_id"] if first else None))
+                             (seen - start).total_seconds() if seen else None, first["_id"] if first else None, idx))
     return out

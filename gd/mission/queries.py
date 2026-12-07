@@ -11,7 +11,7 @@ ENTITIES = """(SELECT coalesce(array_agg(DISTINCT e.type || ':' || e.value), '{}
                  JOIN entities e ON e.id = ae.entity_id WHERE ca.case_id = c.id)"""
 
 
-def scoreboard_db(conn: psycopg.Connection) -> dict:
+def scoreboard_db(conn: psycopg.Connection, chain: tuple[bool, int | None] | None = None) -> dict:
     row = conn.execute(
         "SELECT (SELECT count(*) FROM alerts WHERE time > now() - interval '1 hour') AS alerts_1h, "
         "(SELECT count(*) FROM cases WHERE status = 'open') AS open_cases").fetchone()
@@ -19,7 +19,7 @@ def scoreboard_db(conn: psycopg.Connection) -> dict:
     for r in conn.execute("SELECT status, count(*) AS n FROM jobs WHERE status IN ('pending', 'running', 'dead') "
                           "GROUP BY status"):
         queue[r["status"]] = r["n"]
-    ok, broken = audit.verify_chain(conn)
+    ok, broken = chain if chain is not None else audit.verify_chain(conn)
     return {**row, "queue": queue, "audit_ok": ok, "audit_broken_at": broken}
 
 

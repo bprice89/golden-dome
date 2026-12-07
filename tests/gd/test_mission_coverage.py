@@ -68,7 +68,7 @@ def _client(settings, tmp_path, lab=None, runs=True):
 def test_coverage_without_runs(mission_settings, tmp_path):
     assert _client(mission_settings, tmp_path, runs=False).get("/api/coverage").json() == {
         "run": None, "incomplete": False, "steps": [], "caught": 0, "total": 0, "median_ttd_s": None,
-        "median_ttt_s": None}
+        "median_ttt_s": None, "triaged": 0, "triageable": 0}
 
 
 def test_coverage_scores_latest_run(mission_settings, tmp_path):
@@ -135,10 +135,9 @@ def test_coverage_failure_cached_and_not_stale(mission_settings, tmp_path):
     wz = SlowFailWazuh()
     c = TestClient(create_app(mission_settings, FakeLab(), wz, runs_dir=_run_dir(tmp_path)), base_url="http://127.0.0.1")
     for _ in range(3):
-        sb = c.get("/api/scoreboard").json()
-        assert sb["coverage_error"] == "TimeoutError" and "caught" not in sb and "run" not in sb
+        r = c.get("/api/coverage")
+        assert r.status_code == 502 and r.json()["error"] == "TimeoutError"
     assert wz.calls == 1  # failures are cached too; polls don't pile up on a hung indexer
-    assert c.get("/api/coverage").status_code == 502
 
 
 class SlowWazuh(FakeWazuh):
@@ -154,30 +153,43 @@ class SlowWazuh(FakeWazuh):
 
 
 def test_concurrent_polls_share_one_scoring_pass(mission_settings, tmp_path):
-    # Scoreboard and coverage polled together on a slow indexer must not each start a scoring pass.
+    # Several tabs polling coverage on a slow indexer must not each start a scoring pass.
     wz = SlowWazuh()
     c = TestClient(create_app(mission_settings, FakeLab(), wz, runs_dir=_run_dir(tmp_path)), base_url="http://127.0.0.1")
     with ThreadPoolExecutor(4) as ex:
-        codes = list(ex.map(lambda p: c.get(p).status_code, ["/api/coverage", "/api/scoreboard"] * 2))
+        codes = list(ex.map(lambda p: c.get(p).status_code, ["/api/coverage"] * 4))
     assert codes == [200] * 4 and wz.passes == 1
 
 
-def test_scoreboard_db_numbers_not_blocked_by_scoring(mission_settings, tmp_path):
-    # While a slow scoring pass runs, the scoreboard answers at once: DB numbers live, coverage marked busy.
+def test_scoreboard_never_scores(mission_settings, tmp_path):
+    # S1 numbers come from /api/coverage only; the scoreboard's DB tiles never wait on the indexer.
     wz = SlowWazuh()
-    c = TestClient(create_app(mission_settings, FakeLab(), wz, runs_dir=_run_dir(tmp_path)), base_url="http://127.0.0.1")
-    with ThreadPoolExecutor(1) as ex:
-        first = ex.submit(c.get, "/api/coverage")
-        time.sleep(0.1)
-        t0 = time.monotonic()
-        sb = c.get("/api/scoreboard").json()
-        assert time.monotonic() - t0 < 0.2 and sb["coverage_error"] == "CoverageBusy" and "open_cases" in sb
-        assert first.result().status_code == 200
+    sb = TestClient(create_app(mission_settings, FakeLab(), wz, runs_dir=_run_dir(tmp_path)),
+                    base_url="http://127.0.0.1").get("/api/scoreboard").json()
+    assert wz.queries == [] and "open_cases" in sb and not {"caught", "run", "coverage_error"} & sb.keys()
 
 
-def test_scoreboard_includes_run(mission_settings, tmp_path):
-    sb = _client(mission_settings, tmp_path).get("/api/scoreboard").json()
-    assert (sb["caught"], sb["total"], sb["run"], sb["open_cases"]) == (1, 6, "20261204T160000Z", 0)
+class ArchiveWazuh(FakeWazuh):
+    """Also finds every step's archives items (network/audit logs that never become alerts)."""
+    def search(self, index, query, size=1):
+        if index.startswith("wazuh-archives"):
+            gte = query["bool"]["filter"][-1]["range"]["@timestamp"]["gte"]
+            return [{"_id": "arch-" + gte, "@timestamp": gte}]
+        return super().search(index, query, size)
+
+
+def test_archive_only_steps_are_not_triageable(mission_settings, tmp_path, conn, settings):
+    ids = ingest_findings(conn, [(falco("gd-dvwa", uid="w1"), {})], settings)
+    triage_case(conn, 1, FakeLLM(note(ids)), settings)
+    conn.commit()
+    app = create_app(mission_settings, FakeLab(), ArchiveWazuh(), runs_dir=_run_dir(tmp_path))
+    j = TestClient(app, base_url="http://127.0.0.1").get("/api/coverage").json()
+    by = {s["name"]: s for s in j["steps"]}
+    assert by["initial_access"]["alert"] is True and by["initial_access"]["ttt_s"] is not None
+    arch = [s for s in j["steps"] if s["detected"] and not s["alert"]]
+    assert arch and all(s["ttt_s"] is None for s in arch)
+    # The triage median says how many steps it covers.
+    assert (j["triaged"], j["triageable"]) == (1, sum(s["alert"] for s in j["steps"]))
 
 
 def test_nodes(mission_settings, tmp_path, conn, settings):
@@ -203,3 +215,25 @@ def test_real_run_files_parse():
     from gd.scenarios import s1
     assert {s["name"] for s in s1.load_steps(s1.latest_run(RUN))} == {s["name"] for s in s1.load_expected()["steps"]}
 
+
+def test_audit_chain_verified_at_most_every_30s(mission_settings, tmp_path, monkeypatch, conn):
+    from gd.mission import app as appmod, queries
+    from gd.store import audit
+    for i in range(3):
+        audit.append(conn, "test", "thing.done", {"i": i})
+    conn.commit()
+    calls = []
+    real = queries.audit.verify_chain
+    monkeypatch.setattr(queries.audit, "verify_chain", lambda c: calls.append(1) or real(c))
+    now = [1000.0]
+    monkeypatch.setattr(appmod.time, "monotonic", lambda: now[0])
+    c = _client(mission_settings, tmp_path)
+    for _ in range(3):
+        assert c.get("/api/scoreboard").json()["audit_ok"] is True
+    assert len(calls) == 1
+    # Tampering shows up once the cached verdict expires.
+    conn.execute("UPDATE audit_log SET payload = '{}' WHERE id = 2")
+    conn.commit()
+    now[0] += 31
+    sb = c.get("/api/scoreboard").json()
+    assert (sb["audit_ok"], sb["audit_broken_at"], len(calls)) == (False, 2, 2)

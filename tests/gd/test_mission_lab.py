@@ -90,7 +90,25 @@ def test_port_looked_up_again_after_connection_failure(monkeypatch):
     # Lima picks a new SSH port when the VM restarts; a stale port must not break the dashboard for good.
     monkeypatch.setattr(subprocess, "run", _fake_run([(0, "5001", ""), (255, "", "Connection refused"),
                                                       (0, "5002", ""), (0, PS, "")]))
+    import gd.mission.lab as labmod
+    now = [1000.0]
+    monkeypatch.setattr(labmod.time, "monotonic", lambda: now[0])
     lab = LabInspector()
     with pytest.raises(LabUnavailable):
         lab.ps()
+    now[0] += labmod.FAIL_TTL + 1  # failure remembered briefly, then retried
     assert "gd-kali" in lab.ps() and lab.ssh_args("ps")[4] == "5002"
+
+
+def test_failure_cached_briefly():
+    # A hung VM must not cost a 10 s ssh attempt on every poll.
+    n = []
+
+    def runner(cmd):
+        n.append(cmd)
+        raise LabUnavailable("timeout")
+    lab = LabInspector(runner=runner)
+    for _ in range(3):
+        with pytest.raises(LabUnavailable):
+            lab.ps()
+    assert len(n) == 1
