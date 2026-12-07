@@ -1,4 +1,6 @@
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from starlette.testclient import TestClient
@@ -137,6 +139,40 @@ def test_coverage_failure_cached_and_not_stale(mission_settings, tmp_path):
         assert sb["coverage_error"] == "TimeoutError" and "caught" not in sb and "run" not in sb
     assert wz.calls == 1  # failures are cached too; polls don't pile up on a hung indexer
     assert c.get("/api/coverage").status_code == 502
+
+
+class SlowWazuh(FakeWazuh):
+    def __init__(self):
+        super().__init__()
+        self.passes = 0
+
+    def search(self, index, query, size=1):
+        if '"m-initial"' in json.dumps(query):
+            self.passes += 1  # one per scoring pass
+            time.sleep(0.3)
+        return super().search(index, query, size)
+
+
+def test_concurrent_polls_share_one_scoring_pass(mission_settings, tmp_path):
+    # Scoreboard and coverage polled together on a slow indexer must not each start a scoring pass.
+    wz = SlowWazuh()
+    c = TestClient(create_app(mission_settings, FakeLab(), wz, runs_dir=_run_dir(tmp_path)), base_url="http://127.0.0.1")
+    with ThreadPoolExecutor(4) as ex:
+        codes = list(ex.map(lambda p: c.get(p).status_code, ["/api/coverage", "/api/scoreboard"] * 2))
+    assert codes == [200] * 4 and wz.passes == 1
+
+
+def test_scoreboard_db_numbers_not_blocked_by_scoring(mission_settings, tmp_path):
+    # While a slow scoring pass runs, the scoreboard answers at once: DB numbers live, coverage marked busy.
+    wz = SlowWazuh()
+    c = TestClient(create_app(mission_settings, FakeLab(), wz, runs_dir=_run_dir(tmp_path)), base_url="http://127.0.0.1")
+    with ThreadPoolExecutor(1) as ex:
+        first = ex.submit(c.get, "/api/coverage")
+        time.sleep(0.1)
+        t0 = time.monotonic()
+        sb = c.get("/api/scoreboard").json()
+        assert time.monotonic() - t0 < 0.2 and sb["coverage_error"] == "CoverageBusy" and "open_cases" in sb
+        assert first.result().status_code == 200
 
 
 def test_scoreboard_includes_run(mission_settings, tmp_path):

@@ -75,7 +75,8 @@ def test_s1_all_steps_detected():
     missed = []
     for i, step in enumerate(steps):
         name = step["name"]
-        # Window [start, min(end+120s, next start)] as query-level @timestamp filters (see gd.scenarios.s1).
+        # Window [start, min(end+120s, next start)] as query-level @timestamp filters; {marker} items run to
+        # end+120s uncapped (see gd.scenarios.s1).
         upper = s1.step_window(steps, i)[1]
         queries = s1.step_queries(steps, i, spec[name]["expect_any"], dvwa_ip)
 

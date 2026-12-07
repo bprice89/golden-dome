@@ -49,3 +49,20 @@ uv run gd case <id>            # alerts, injection flags, triage steps
 
 Tests: `make test-unit` (no services), `make test-core` (Postgres + Ollama),
 `uv run pytest tests/lab/test_m2_s1.py` (full S1 run end to end, ~2-5 min).
+
+## Mission control (M2.5)
+
+A live, read-only view of everything above: scoreboard, lab map with attack paths, alert stream, cases,
+and the latest S1 run's coverage (time to detect / time to triage per step). Click a case for its alerts,
+the model's suggestion, every triage run and the exact prompt the model saw.
+
+```bash
+make lab-inspect               # once per VM: key-only gd-inspect user, read-only lab state
+make mission                   # http://127.0.0.1:8900
+make s1                        # in another shell, with `make gd-run` running, to watch an attack live
+```
+
+It connects to Postgres as `gd_mission` (SELECT only), to Wazuh as `gd_reader`, and to the lab VM as
+`gd-inspect`, which can only list containers and lab network members. GET only; localhost only.
+Design: `docs/superpowers/specs/2026-12-04-mission-control-v0-design.md`.
+Acceptance (real S1 + local model, ~10 min): `uv run pytest tests/lab/test_mission_live.py -m slow`.

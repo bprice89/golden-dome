@@ -59,9 +59,9 @@ restart:
 s1:
 	bash scenarios/S1/run.sh
 
-# Throwaway read-only dashboard spike at http://127.0.0.1:8900 (needs VM + Wazuh up).
+# Mission control at http://127.0.0.1:8900 (read-only; run `make lab-inspect` once per VM first).
 mission:
-	uv run python mission/backend.py
+	uv run python -m gd.mission
 
 CORE_COMPOSE := docker compose -p gdcore --env-file core/versions.env --env-file .env -f core/compose.yml
 

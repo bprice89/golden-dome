@@ -2,6 +2,7 @@
 import functools
 import json
 import statistics
+import threading
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -43,6 +44,10 @@ def _error(e: Exception) -> Response:
     return _json({"error": type(e).__name__, "detail": str(e)[:200]}, 502)
 
 
+class CoverageBusy(RuntimeError):
+    pass
+
+
 class _Headers:
     def __init__(self, app):
         self.app = app
@@ -75,23 +80,27 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         return deco
 
     cov_cache: dict = {}
+    cov_lock = threading.Lock()  # one scoring pass at a time; concurrent polls wait and reuse its result
 
-    def coverage_data(conn) -> dict:
+    def coverage_data(conn, wait_s: float = 5) -> dict:
         """Latest S1 run scored with its own markers. Cached 15 s, failures too: a hung indexer must not
-        stack a new scoring pass on every poll."""
-        if time.monotonic() - cov_cache.get("t", -1e9) < 15:
+        stack a new scoring pass on every poll. Waits at most wait_s for a pass already running."""
+        got = cov_lock.acquire(timeout=wait_s) if wait_s > 0 else cov_lock.acquire(blocking=False)
+        if not got:
+            raise CoverageBusy("S1 scoring in progress")
+        try:
+            if time.monotonic() - cov_cache.get("t", -1e9) >= 15:
+                cov_cache.clear()
+                try:
+                    cov_cache["v"] = _score_latest(conn)
+                except Exception as e:
+                    cov_cache["e"] = e
+                cov_cache["t"] = time.monotonic()
             if "e" in cov_cache:
                 raise cov_cache["e"]
             return cov_cache["v"]
-        try:
-            v = _score_latest(conn)
-        except Exception as e:
-            cov_cache.clear()
-            cov_cache.update(t=time.monotonic(), e=e)
-            raise
-        cov_cache.clear()
-        cov_cache.update(t=time.monotonic(), v=v)
-        return v
+        finally:
+            cov_lock.release()
 
     def _score_latest(conn) -> dict:
         empty = {"run": None, "incomplete": False, "steps": [], "caught": 0, "total": 0,
@@ -122,7 +131,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         with db() as c:
             out = queries.scoreboard_db(c)
             try:
-                cov = coverage_data(c)
+                cov = coverage_data(c, wait_s=0)  # never hold the DB tiles behind a slow indexer
                 out.update({k: cov[k] for k in ("run", "incomplete", "caught", "total", "median_ttd_s", "median_ttt_s")})
             except Exception as e:  # DB numbers still show; the S1 tiles show the error
                 out["coverage_error"] = type(e).__name__

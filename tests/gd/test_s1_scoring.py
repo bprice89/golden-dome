@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -26,8 +26,8 @@ def test_score_uses_marker_and_window():
     def search(index, query):
         seen.append((index, query))
         q = json.dumps(query)
-        # Only step a's exact marker, inside its own window, matches.
-        if '"m1"' in q and '"gte": "2026-12-04T16:00:00.000Z"' in q and '"lte": "2026-12-04T16:01:00.000Z"' in q:
+        # Only step a's exact marker, inside its own window (end+120 s for marker items), matches.
+        if '"m1"' in q and '"gte": "2026-12-04T16:00:00.000Z"' in q and '"lte": "2026-12-04T16:02:05.000Z"' in q:
             return [{"_id": "d1", "@timestamp": "2026-12-04T16:00:03.000Z"}]
         return []
     out = s1.score(STEPS, EXPECTED, search, dvwa_ip="10.0.0.5")
@@ -100,3 +100,19 @@ def test_search_request_and_result():
 def test_search_rejects_index_lists():
     with pytest.raises(ValueError):
         WazuhConnector("https://x", "u", "p").search("wazuh-alerts-*,.opendistro_security", {})
+
+
+def test_marker_item_not_cut_at_next_step():
+    # Wazuh indexes some events ~20 s late, after the next step has started. A run-unique marker can't come from
+    # a later step, so marker items keep the full end+120 s window; marker-less items stay capped.
+    marked = s1.step_queries(STEPS, 0, [{"index": "alerts", "text_contains": ["{marker}"]}], "10.0.0.1")[0][1]
+    plain = s1.step_queries(STEPS, 0, [{"index": "alerts", "text_contains": ["sshd"]}], "10.0.0.1")[0][1]
+    rng = lambda q: q["bool"]["filter"][-1]["range"]["@timestamp"]["lte"]  # noqa: E731
+    assert rng(marked) == s1.fmt_ts(s1.parse_ts(STEPS[0]["end"]) + timedelta(seconds=120))
+    assert rng(plain) == s1.fmt_ts(datetime(2026, 12, 4, 16, 1, tzinfo=timezone.utc))
+
+
+def test_marker_item_on_markerless_step_stays_capped():
+    steps = [{**STEPS[0], "marker": ""}, STEPS[1]]
+    q = s1.step_queries(steps, 0, [{"index": "alerts", "text_contains": ["{marker}"]}], "10.0.0.1")[0][1]
+    assert q["bool"]["filter"][-1]["range"]["@timestamp"]["lte"] == "2026-12-04T16:01:00.000Z"

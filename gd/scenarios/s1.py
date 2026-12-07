@@ -87,10 +87,14 @@ def step_window(steps: list[dict], i: int) -> tuple[datetime, datetime]:
 
 def step_queries(steps: list[dict], i: int, item_list: list[dict], dvwa_ip: str) -> list[tuple[str, dict]]:
     lo, hi = step_window(steps, i)
+    # A run-unique marker can't come from a later step, and Wazuh sometimes indexes ~20 s late (after the next
+    # step started): marker items keep the uncapped end+120 s window.
+    marked_hi = parse_ts(steps[i]["end"]) + timedelta(seconds=120)
     out = []
     for item in item_list:
         q = build_query(item, steps[i]["marker"], dvwa_ip)
-        q["bool"]["filter"].append({"range": {"@timestamp": {"gte": fmt_ts(lo), "lte": fmt_ts(hi)}}})
+        top = marked_hi if steps[i]["marker"] and "{marker}" in json.dumps(item) else hi
+        q["bool"]["filter"].append({"range": {"@timestamp": {"gte": fmt_ts(lo), "lte": fmt_ts(top)}}})
         out.append((INDEX[item["index"]], q))
     return out
 
