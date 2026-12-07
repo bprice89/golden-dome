@@ -1,0 +1,496 @@
+// Mission control client. Polls the read-only API; every string from the API is set as text, never parsed as HTML.
+"use strict";
+
+const POLL_MS = 2500;
+const FETCH_TIMEOUT_MS = 8000;
+const STREAM_KEEP = 300;
+const SVG = "http://www.w3.org/2000/svg"; // XML namespace name, never fetched
+
+const $ = (id) => document.getElementById(id);
+
+// el("div", {class: "x", title: t}, child, "text", ...) -> element; strings become text nodes.
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  setAttrs(n, attrs);
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) n.append(k instanceof Node ? k : String(k));
+  return n;
+}
+function sv(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVG, tag);
+  setAttrs(n, attrs);
+  for (const k of kids.flat()) if (k !== null && k !== undefined) n.append(k instanceof Node ? k : String(k));
+  return n;
+}
+function setAttrs(n, attrs) {
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) n.setAttribute(k, String(v));
+}
+
+const pad = (x) => String(x).padStart(2, "0");
+function fmtTime(iso) {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  return isNaN(d) ? "–" : `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function fmtDur(s) {
+  if (s === null || s === undefined) return "–";
+  if (s >= 10) s = Math.round(s); // round once, so 59.6 never prints as "60s" or "1m 60s"
+  if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${pad(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`;
+}
+const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 2 ? "just now" : `${fmtDur(s)} ago`; };
+
+// ---------- panels: each tracks its own freshness and error ----------
+
+const panels = {};
+function panelState(id) {
+  return panels[id] || (panels[id] = { node: $(id), ok: null, err: null, sig: null });
+}
+function markOk(id) { const p = panelState(id); p.ok = Date.now(); p.err = null; }
+function markErr(id, msg) { panelState(id).err = msg; }
+
+function tickMeta() {
+  for (const [id, p] of Object.entries(panels)) {
+    if (!p.node) continue;
+    const meta = p.node.querySelector(".meta");
+    const err = p.err || p.pathsErr; // the map also depends on /api/paths
+    p.node.classList.toggle("err", !!err);
+    if (!meta) continue;
+    if (err) meta.textContent = `error: ${err}${p.ok ? ` · last good ${ago(p.ok)}` : ""} · data below is NOT live`;
+    else meta.textContent = p.ok ? `updated ${ago(p.ok)}` : "loading…";
+  }
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false });
+}
+
+async function getJSON(url) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+  let r;
+  try {
+    r = await fetch(url, { cache: "no-store", signal: ctl.signal });
+  } catch (e) {
+    throw new Error(e.name === "AbortError" ? "timed out" : "server unreachable");
+  } finally {
+    clearTimeout(timer);
+  }
+  let body = null;
+  try { body = await r.json(); } catch (e) { /* non-JSON error page */ }
+  if (!r.ok) throw new Error(body && body.error ? `${body.error}${body.detail ? ": " + body.detail : ""}` : `HTTP ${r.status}`);
+  return body;
+}
+
+async function load(id, url, render) {
+  try {
+    const d = await getJSON(url);
+    render(d);
+    markOk(id);
+    return true;
+  } catch (e) {
+    markErr(id, e.message || String(e));
+    return false;
+  }
+}
+
+// Re-render only when the payload changed, so scroll positions and animations survive polling.
+function changed(id, data) {
+  const p = panelState(id), sig = JSON.stringify(data);
+  if (p.sig === sig) return false;
+  p.sig = sig;
+  return true;
+}
+
+// ---------- scoreboard ----------
+
+function kpi(id, value, small, cls) {
+  const k = $(id);
+  k.querySelector("b").textContent = value;
+  const s = k.querySelector("small");
+  if (s) s.textContent = small || "";
+  k.classList.remove("hot", "good");
+  if (cls) k.classList.add(cls);
+}
+
+function renderScore(d) {
+  kpi("k-alerts", d.alerts_1h);
+  kpi("k-cases", d.open_cases, null, d.open_cases > 0 ? "hot" : null);
+  if (d.coverage_error) {
+    kpi("k-s1", "–", `coverage error: ${d.coverage_error}`, "hot");
+  } else if (!d.run) {
+    kpi("k-s1", "–", "no S1 run yet");
+  } else if (d.incomplete) {
+    kpi("k-s1", "…", `run ${d.run} in progress or aborted`);
+  } else {
+    kpi("k-s1", `${d.caught}/${d.total}`, `run ${d.run}`, d.caught === d.total ? "good" : "hot");
+  }
+  kpi("k-ttd", d.coverage_error ? "–" : fmtDur(d.median_ttd_s));
+  kpi("k-ttt", d.coverage_error ? "–" : fmtDur(d.median_ttt_s));
+  const q = d.queue || {};
+  kpi("k-queue", `${q.pending ?? "–"} / ${q.running ?? "–"} / ${q.dead ?? "–"}`, q.dead > 0 ? `${q.dead} dead job(s)` : null,
+      q.dead > 0 ? "hot" : null);
+  if (d.audit_ok) kpi("k-audit", "✓ intact", "hash chain verified", "good");
+  else kpi("k-audit", "✗ broken", `first bad entry: ${d.audit_broken_at ?? "?"}`, "hot");
+}
+
+// ---------- map ----------
+
+// Hand-placed coordinates per zone: attacker left, dmz middle, internal right.
+const ZONES = [
+  { name: "attacker", x: 12, w: 120 }, { name: "dmz", x: 172, w: 160 }, { name: "internal", x: 372, w: 136 },
+];
+const POS = {
+  "gd-kali": [72, 300],
+  "gd-dvwa": [252, 110], "gd-juice": [252, 235], "gd-cve": [252, 360], "gd-dvwa-db": [252, 485],
+  "gd-ssh": [440, 180], "gd-redis": [440, 300], "gd-postgres": [440, 420],
+};
+const LINKS = [["gd-kali", "gd-dvwa"], ["gd-kali", "gd-juice"], ["gd-kali", "gd-cve"], ["gd-dvwa", "gd-dvwa-db"],
+  ["gd-dvwa", "gd-ssh"], ["gd-dvwa", "gd-redis"], ["gd-dvwa", "gd-postgres"]];
+const mapNodes = {}, mapEdges = {};
+let edgeLayer = null;
+
+function initMap() {
+  const svg = $("map");
+  const defs = sv("defs", {}, sv("filter", { id: "glow", x: "-50%", y: "-50%", width: "200%", height: "200%" },
+    sv("feGaussianBlur", { stdDeviation: "4" })));
+  svg.append(defs);
+  for (const z of ZONES) {
+    svg.append(sv("g", { class: "zone" }, sv("rect", { x: z.x, y: 14, width: z.w, height: 556, rx: 8 }),
+      sv("text", { x: z.x + 8, y: 30 }, z.name)));
+  }
+  const links = sv("g", {});
+  for (const [a, b] of LINKS) {
+    const [x1, y1] = POS[a], [x2, y2] = POS[b];
+    links.append(sv("line", { class: "link", x1, y1, x2, y2 }));
+  }
+  svg.append(links);
+  edgeLayer = sv("g", {});
+  svg.append(edgeLayer);
+  for (const [name, [x, y]] of Object.entries(POS)) {
+    const cnt = sv("text", { class: "cnt", x: x + 13, y: y + 15 });
+    const label = sv("text", { x: x + 13, y: y + 4 }, name.replace(/^gd-/, ""));
+    const title = sv("title", {}, name);
+    const g = sv("g", { class: "node down" },
+      sv("circle", { class: "halo", cx: x, cy: y, r: 13, filter: "url(#glow)" }),
+      sv("circle", { class: "core", cx: x, cy: y, r: 8 }), label, cnt, title);
+    svg.append(g);
+    mapNodes[name] = { g, cnt, title };
+  }
+}
+
+function renderNodes(list) {
+  for (const n of list) {
+    const m = mapNodes[n.name];
+    if (!m) continue;
+    const hot = n.alerts_15m > 0, running = n.state === "running";
+    m.g.setAttribute("class", `node ${hot ? "hot" : running ? "running" : "down"}`);
+    m.cnt.textContent = hot ? `▲ ${n.alerts_15m}` : running ? "" : n.state;
+    m.title.textContent = `${n.name} · ${n.zone} · ${n.state}${n.status ? " (" + n.status + ")" : ""} · ${n.alerts_15m} alerts in 15m`;
+  }
+}
+
+function renderPaths(edges) {
+  const seen = new Set();
+  for (const e of edges) {
+    if (!POS[e.src] || !POS[e.dst]) continue;
+    const key = `${e.src}>${e.dst}`;
+    seen.add(key);
+    let m = mapEdges[key];
+    if (!m) {
+      const [x1, y1] = POS[e.src], [x2, y2] = POS[e.dst];
+      // Bend the curve sideways so a->b and b->a don't overlap.
+      const mx = (x1 + x2) / 2 - (y2 - y1) * 0.18, my = (y1 + y2) / 2 + (x2 - x1) * 0.18;
+      const path = sv("path", { class: "edge", d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}` });
+      const label = sv("text", { class: "edge-label", x: mx, y: my - 4, "text-anchor": "middle" });
+      const g = sv("g", {}, path, label);
+      edgeLayer.append(g);
+      m = mapEdges[key] = { g, path, label };
+    }
+    m.path.setAttribute("stroke-width", (1.5 + Math.min(e.count, 30) / 6).toFixed(1));
+    m.label.textContent = `×${e.count}`;
+  }
+  for (const [key, m] of Object.entries(mapEdges)) if (!seen.has(key)) { m.g.remove(); delete mapEdges[key]; }
+}
+
+// ---------- stream ----------
+
+let lastAlertId = null;
+
+function alertRow(a, isNew) {
+  const flags = Array.isArray(a.injection_flags) ? a.injection_flags : [];
+  return el("div", { class: `row${isNew ? " new" : ""}`, title: `alert ${a.id}` },
+    el("span", { class: "t" }, fmtTime(a.time)),
+    el("span", { class: `sev sev-${a.severity_id}` }, `S${a.severity_id}`),
+    el("span", { class: "title" }, a.title),
+    el("span", { class: "src" }, flags.length ? el("span", { class: "flag", title: flags.join(", ") }, "⚠ injection text") : null,
+      " ", a.container || a.observer || ""));
+}
+
+const STREAM_PAGE = 50; // server page size for /api/stream
+
+function renderStream(rows, replace, gap) {
+  const box = $("stream");
+  if (replace) {
+    box.replaceChildren(...rows.map((a) => alertRow(a, false)));
+    if (gap) box.append(el("div", { class: "empty" }, gap));
+    lastAlertId = rows.length ? Math.max(...rows.map((a) => a.id)) : 0;
+  } else if (rows.length) {
+    box.prepend(...rows.map((a) => alertRow(a, true)));
+    while (box.children.length > STREAM_KEEP) box.lastChild.remove();
+    lastAlertId = Math.max(lastAlertId, ...rows.map((a) => a.id));
+  }
+  if (!box.querySelector(".row")) box.replaceChildren(el("div", { class: "empty placeholder" }, "No alerts yet. Waiting for the pipeline…"));
+  else box.querySelector(".placeholder")?.remove(); // not the burst marker
+}
+
+// Page forward from the cursor. A full page means a backlog (burst, or a throttled background tab): jump to the
+// newest alerts and say older ones were skipped. An empty page re-checks the head, so a store reset (ids
+// restarting) shows up instead of freezing a stale list behind "updated just now".
+async function loadStream() {
+  try {
+    if (lastAlertId === null) {
+      renderStream(await getJSON("/api/stream"), true);
+    } else {
+      const rows = await getJSON(`/api/stream?after=${lastAlertId}`);
+      if (rows.length >= STREAM_PAGE) {
+        renderStream(await getJSON("/api/stream"), true, "⋯ burst: older alerts skipped here (see each case for all of them)");
+      } else if (rows.length) {
+        renderStream(rows, false);
+      } else {
+        const head = await getJSON("/api/stream");
+        if ((head.length ? head[0].id : 0) < lastAlertId) { // ids went backwards: the store was reset
+          drawer.prompts.clear();
+          renderStream(head, true);
+        }
+      }
+    }
+    markOk("p-stream");
+    return true;
+  } catch (e) {
+    markErr("p-stream", e.message || String(e));
+    return false;
+  }
+}
+
+// ---------- cases ----------
+
+const caseSeen = new Map(); // id -> fresh count last render
+let casesRendered = false;
+
+function caseCard(c) {
+  const v = c.verdict || "pending";
+  const pulse = casesRendered && (!caseSeen.has(c.id) || c.fresh > caseSeen.get(c.id));
+  const card = el("div", { class: `case v-${v}${pulse ? " fresh-pulse" : ""}`, tabindex: 0, role: "button" },
+    el("div", { class: "head" },
+      el("span", { class: `tag ${v}` }, v),
+      el("b", {}, `#${c.id} ${c.title}`),
+      c.fresh > 0 ? el("span", { class: "new", title: "alerts since the last triage suggestion" }, `+${c.fresh} new`) : null),
+    el("div", { class: "sum" }, c.summary || "Awaiting triage…"),
+    el("div", { class: "ents" }, `${c.n} alerts · ${(c.entities || []).join(", ")}`));
+  card.addEventListener("click", () => openCase(c.id));
+  card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openCase(c.id); } });
+  return card;
+}
+
+function renderCases(list) {
+  if (!changed("p-cases", list)) return;
+  const box = $("cases");
+  box.replaceChildren(...(list.length ? list.map(caseCard) : [el("div", { class: "empty" }, "No open cases.")]));
+  caseSeen.clear();
+  for (const c of list) caseSeen.set(c.id, c.fresh);
+  casesRendered = true;
+}
+
+// ---------- S1 coverage ----------
+
+function renderCoverage(d) {
+  if (!changed("p-s1", d)) return;
+  $("s1-run").textContent = !d.run ? "" : d.incomplete ? `run ${d.run} · incomplete` : `run ${d.run} · ${d.caught}/${d.total} caught`;
+  const steps = $("s1-steps"), tiles = $("s1-tiles");
+  if (!d.run) {
+    steps.replaceChildren(el("div", { class: "empty" }, "No S1 run yet. Run make s1 to score detection here."));
+    tiles.replaceChildren();
+    return;
+  }
+  if (d.incomplete) {
+    steps.replaceChildren(el("div", { class: "empty" }, `Run ${d.run} has not recorded every step yet (in progress, or aborted). Scores appear when it finishes.`));
+    tiles.replaceChildren();
+    return;
+  }
+  steps.replaceChildren(...d.steps.map((s) => el("div", { class: `step ${s.detected ? "hit" : "miss"}`, title: `${s.name} on ${s.host}` },
+    el("div", { class: "tech" }, s.technique, s.detected ? " ✓" : " ✗ missed"),
+    el("div", { class: "nm" }, s.name),
+    el("div", { class: "tm" }, `${fmtTime(s.start)} · ${s.host}`),
+    el("div", { class: "tm" }, "detect ", el("b", {}, fmtDur(s.ttd_s)), " · triage ", el("b", {}, fmtDur(s.ttt_s))))));
+  const byTech = new Map();
+  for (const s of d.steps) {
+    const t = byTech.get(s.technique) || { hit: false, names: [] };
+    t.hit = t.hit || s.detected;
+    t.names.push(s.name);
+    byTech.set(s.technique, t);
+  }
+  tiles.replaceChildren(...[...byTech].map(([tech, t]) =>
+    el("div", { class: `tile ${t.hit ? "lit" : "missed"}`, title: t.names.join(", ") }, el("b", {}, tech), t.hit ? "covered" : "missed")));
+}
+
+// ---------- drawer ----------
+
+const drawer = { id: null, sel: null, sig: null, err: null, prompts: new Map() };
+
+function openCase(id) {
+  drawer.id = id; drawer.sel = null; drawer.sig = null; drawer.err = null;
+  $("drawer-body").replaceChildren(el("div", { class: "empty" }, `Loading case #${id}…`));
+  $("backdrop").hidden = false;
+  $("drawer").classList.add("open");
+  $("drawer").setAttribute("aria-hidden", "false");
+  $("drawer").scrollTop = 0;
+  loadDrawer();
+}
+
+function closeDrawer() {
+  drawer.id = null;
+  $("backdrop").hidden = true;
+  $("drawer").classList.remove("open");
+  $("drawer").setAttribute("aria-hidden", "true");
+}
+
+async function loadDrawer() {
+  const id = drawer.id;
+  if (id === null) return;
+  const body = $("drawer-body");
+  try {
+    const d = await getJSON(`/api/case/${id}`);
+    if (drawer.id !== id) return;
+    drawer.err = null;
+    body.querySelector(".drawer-err")?.remove();
+    const sig = JSON.stringify(d);
+    if (sig === drawer.sig) return;
+    drawer.sig = sig;
+    renderCase(d);
+  } catch (e) {
+    if (drawer.id !== id) return;
+    drawer.err = e.message;
+    body.querySelector(".drawer-err")?.remove();
+    body.prepend(errBanner());
+  }
+}
+
+const errBanner = () => el("div", { class: "verdict drawer-err" }, `Refresh failed: ${drawer.err}. Contents below are NOT live.`);
+
+function renderCase(d) {
+  const runs = d.runs || [];
+  if (drawer.sel === null || !runs.some((r) => r.id === drawer.sel)) drawer.sel = (runs.find((r) => r.has_prompt) || {}).id ?? null;
+  const v = d.verdict || "pending";
+  const cited = new Set(d.cited || []);
+  const alerts = d.alerts || [];
+
+  const header = [
+    el("h2", {}, `#${d.id} ${d.title}`, el("span", { class: `tag ${v}` }, v)),
+    el("div", { class: "sub" },
+      `${d.total} alerts · ${fmtTime(d.opened_at)}–${fmtTime(d.last_seen)} · `,
+      el("code", {}, (d.entities || []).join(", ") || "no entities"),
+      ` · model ${d.model || "–"}`,
+      d.fresh > 0 ? ` · +${d.fresh} new since last suggestion` : ""),
+  ];
+
+  const sugg = d.verdict
+    ? el("div", { class: `verdict v-${v}` },
+        el("b", {}, `Suggestion (${d.triage_severity || "?"}): `), d.summary || "",
+        (d.reasons || []).length ? el("ul", {}, d.reasons.map((r) => el("li", {}, r))) : null)
+    : el("div", { class: "verdict v-none" }, "No triage suggestion yet.");
+
+  // Timeline: shown alerts placed by time across the case's span.
+  const times = alerts.map((a) => new Date(a.time).getTime()).filter((t) => !isNaN(t));
+  const t0 = Math.min(...times), t1 = Math.max(...times), span = Math.max(t1 - t0, 1);
+  const tl = el("div", { class: "tl" }, alerts.map((a) => {
+    const dot = el("i", { class: cited.has(a.id) ? "c" : null, title: `#${a.id} ${fmtTime(a.time)} ${a.title}` });
+    dot.style.left = `${(2 + 96 * (new Date(a.time).getTime() - t0) / span).toFixed(2)}%`; // CSSOM: allowed by CSP
+    return dot;
+  }));
+
+  const list = alerts.map((a) => {
+    const flags = Array.isArray(a.injection_flags) ? a.injection_flags : [];
+    return el("div", { class: `al${cited.has(a.id) ? " c" : ""}` },
+      el("span", { class: "t" }, fmtTime(a.time)), el("span", { class: "id" }, `#${a.id}`),
+      el("span", { class: `sev sev-${a.severity_id}` }, `S${a.severity_id}`),
+      el("span", { class: "title", title: a.title }, a.title),
+      flags.length ? el("span", { class: "flag", title: flags.join(", ") }, "⚠ injection text") : el("span", {}));
+  });
+
+  const rows = runs.map((r) => {
+    const tr = el("tr", { class: `${r.id === drawer.sel ? "sel " : ""}${r.has_prompt ? "can" : ""}`, title: r.has_prompt ? "Show prompt" : "Prompt not recorded" },
+      el("td", {}, fmtTime(r.created_at)), el("td", {}, r.agent), el("td", {}, el("span", { class: `tag ${r.status}` }, r.status)),
+      el("td", {}, r.model || "–"), el("td", {}, `${(r.input_tokens ?? 0).toLocaleString()} + ${(r.output_tokens ?? 0).toLocaleString()} tok`),
+      el("td", { class: "err" }, r.error || ""));
+    if (r.has_prompt) tr.addEventListener("click", () => { drawer.sel = r.id; renderCase(d); });
+    return tr;
+  });
+
+  const pre = el("pre", { class: "prompt" }, drawer.sel === null ? "Not recorded (runs before prompts were stored)." : "Loading…");
+  const prompt = el("details", { open: "" }, el("summary", { class: "sec" }, drawer.sel === null ? "Prompt the model saw" : `Prompt the model saw · run #${drawer.sel}`), pre);
+  if (drawer.sel !== null) showPrompt(drawer.sel, pre);
+
+  $("drawer-body").replaceChildren(...[drawer.err ? errBanner() : null, ...header,
+    el("div", { class: "sec" }, "Triage suggestion"), sugg,
+    el("div", { class: "sec" }, "Timeline · red = cited by the model"), tl,
+    el("div", { class: "tl-ends" }, el("span", {}, fmtTime(times.length ? new Date(t0).toISOString() : null)),
+      el("span", {}, fmtTime(times.length ? new Date(t1).toISOString() : null))),
+    el("div", { class: "sec" }, `Alerts · showing ${alerts.length} of ${d.total}`), ...list,
+    d.total > alerts.length ? el("div", { class: "more" }, `${d.total - alerts.length} older alerts not shown.`) : null,
+    el("div", { class: "sec" }, "Agent runs"),
+    runs.length ? el("table", { class: "runs" }, el("tbody", {}, rows)) : el("div", { class: "empty" }, "No runs yet."),
+    prompt].filter(Boolean));
+}
+
+async function showPrompt(stepId, pre) {
+  try {
+    if (!drawer.prompts.has(stepId)) drawer.prompts.set(stepId, (await getJSON(`/api/step/${stepId}/prompt`)).prompt);
+    const p = drawer.prompts.get(stepId);
+    pre.textContent = p === null || p === undefined ? "Not recorded." : p;
+  } catch (e) {
+    pre.textContent = `Could not load prompt: ${e.message}`;
+  }
+}
+
+// ---------- loop ----------
+
+async function poll() {
+  const results = await Promise.all([
+    load("p-score", "/api/scoreboard", renderScore),
+    load("p-map", "/api/nodes", renderNodes),
+    loadStream(),
+    load("p-cases", "/api/cases", renderCases),
+    load("p-s1", "/api/coverage", renderCoverage),
+    loadPaths(),
+    loadDrawer(),
+  ]);
+  const okCount = results.slice(0, 5).filter(Boolean).length;
+  const conn = $("conn");
+  conn.className = `conn ${okCount ? "ok" : "bad"}`;
+  conn.textContent = okCount === 5 ? "live" : okCount ? "degraded" : "offline";
+  tickMeta();
+  setTimeout(poll, POLL_MS);
+}
+
+// Paths share the map panel: a failure there marks the map as not live too.
+async function loadPaths() {
+  try {
+    renderPaths(await getJSON("/api/paths"));
+    panelState("p-map").pathsErr = null;
+    return true;
+  } catch (e) {
+    panelState("p-map").pathsErr = `paths: ${e.message}`; // own slot: a good /api/nodes must not clear it
+    return false;
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1"]) panelState(id);
+  initMap();
+  $("backdrop").addEventListener("click", closeDrawer);
+  $("drawer-close").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && drawer.id !== null) closeDrawer(); });
+  setInterval(tickMeta, 1000);
+  tickMeta();
+  poll();
+  const deep = /^#case=(\d+)$/.exec(location.hash); // link straight to a case drawer
+  if (deep) openCase(Number(deep[1]));
+});

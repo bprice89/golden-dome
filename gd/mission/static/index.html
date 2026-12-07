@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden Dome · Mission Control</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dome"></span>GOLDEN DOME <em>MISSION CONTROL</em></div>
+  <div class="top-right"><span id="conn" class="conn">connecting…</span><span id="clock" class="clock"></span></div>
+</header>
+
+<section id="p-score" class="kpis panel" data-name="scoreboard">
+  <div class="kpi" id="k-alerts"><label>Alerts / 1h</label><b>–</b></div>
+  <div class="kpi" id="k-cases"><label>Open cases</label><b>–</b></div>
+  <div class="kpi" id="k-s1"><label>S1 steps caught</label><b>–</b><small></small></div>
+  <div class="kpi" id="k-ttd"><label>Median time to detect</label><b>–</b></div>
+  <div class="kpi" id="k-ttt"><label>Median time to triage</label><b>–</b></div>
+  <div class="kpi" id="k-queue"><label>Jobs · pend / run / dead</label><b>–</b></div>
+  <div class="kpi" id="k-audit"><label>Audit chain</label><b>–</b><small></small></div>
+  <span class="meta"></span>
+</section>
+
+<main class="cols">
+  <section id="p-map" class="pane panel" data-name="lab network">
+    <h5>Lab network <span class="meta"></span></h5>
+    <svg id="map" viewBox="0 0 520 585" preserveAspectRatio="xMidYMid meet" aria-label="Lab network map"></svg>
+  </section>
+  <section id="p-stream" class="pane panel" data-name="live stream">
+    <h5>Live alert stream <span class="meta"></span></h5>
+    <div id="stream" class="list"></div>
+  </section>
+  <section id="p-cases" class="pane panel" data-name="cases">
+    <h5>Open cases <span class="meta"></span></h5>
+    <div id="cases" class="list"></div>
+  </section>
+</main>
+
+<section id="p-s1" class="bottom panel" data-name="S1 coverage">
+  <h5>S1 attack run <span id="s1-run" class="run-name"></span> <span class="meta"></span></h5>
+  <div class="s1">
+    <div id="s1-steps" class="steps"></div>
+    <div id="s1-tiles" class="tiles"></div>
+  </div>
+</section>
+
+<div id="backdrop" class="backdrop" hidden></div>
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <button id="drawer-close" class="close" title="Close (Esc)">✕</button>
+  <div id="drawer-body"></div>
+</aside>
+</body>
+</html>
