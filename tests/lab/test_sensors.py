@@ -436,3 +436,24 @@ def test_sensors_survive_reboot():
         except TimeoutError:
             pass
     pytest.fail("Falco never detected the shell exec after reboot (4 attempts)")
+
+
+@pytest.mark.parametrize("rule, tech, level, run, phrases", [
+    ("gd_persistence_write", "T1053.003", 10,
+     lambda m: vm(f"sudo docker exec {SSH_BOX} sh -c 'mkdir -p /etc/cron.d && echo x > /tmp/gd-{m} && "
+                  f"mv /tmp/gd-{m} /etc/cron.d/gd-{m}; rm -f /etc/cron.d/gd-{m}'"), lambda m: [m]),
+    # Web-child commands carry no marker in their command line: match what the alert itself says.
+    ("gd_web_child_reads_secrets", "T1552.001", 10,
+     lambda m: _as_web_child("gd-dvwa", "cat /var/www/html/config/config.inc.php >/dev/null", m),
+     lambda m: ["container=gd-dvwa", "config.inc.php"]),
+    ("gd_web_child_network", "T1046", 7,
+     lambda m: _as_web_child("gd-dvwa", "nc -z -w1 gd-redis 6379", m), lambda m: ["proc=nc", "6379"]),
+])
+def test_falco_technique_reaches_rule_mitre(rule, tech, level, run, phrases):
+    # Falco tags its own rules with ATT&CK ids; Wazuh must carry them in rule.mitre at the same level.
+    _wait_older_than(SSH_BOX)
+    marker, since = uuid.uuid4().hex, _now()
+    run(marker)
+    doc = _wait_rule(rule, since, *phrases(marker))
+    assert tech in doc["rule"].get("mitre", {}).get("id", []), doc["rule"]
+    assert doc["rule"]["level"] == level, doc["rule"]
