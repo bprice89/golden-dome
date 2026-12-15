@@ -24,6 +24,7 @@ echo '[1]' >> "$d/commands.jsonl"
 echo '{{"name":"x","command":{{"a":1}}}}' >> "$d/commands.jsonl"
 echo '{{"name":"a","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
 echo "[s1] step a done"
+if [ "${{S1_HOLD_AFTER:-}}" = a ]; then touch "$d/hold"; for i in $(seq 100); do [ -e "$d/hold" ] || break; sleep 0.1; done; fi
 sleep "${{FAKE_SLEEP:-0.3}}"
 echo '{{"name":"b","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
 echo "[s1] done"
@@ -222,3 +223,63 @@ def test_skip_mode_records_no_commands():
     rec = body.index('>> "$COMMANDS"')
     guard = body.rfind('if [ "$SKIP_ATTACK" != 1 ]', 0, rec)
     assert guard != -1 and rec - guard < 400 and "|| true" in body[rec:rec + 60]
+
+
+def _wait(client, pred, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        s = client.get("/api/status").json()
+        if pred(s):
+            return s
+        time.sleep(0.05)
+    raise AssertionError("condition never met")
+
+
+def test_hold_then_continue(client):
+    assert client.post("/api/run/S1", json={"hold_after": "a"}, headers=H).status_code == 202
+    s = _wait(client, lambda s: s["held"])
+    assert s["running"] and [x["name"] for x in s["steps"]] == ["a"]
+    assert client.post("/api/continue", headers=H).status_code == 200
+    s = _wait_done(client)
+    assert not s["held"] and [x["name"] for x in s["steps"]] == ["a", "b"]
+
+
+def test_no_hold_by_default(client):
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    assert not _wait_done(client)["held"]
+
+
+def test_hold_after_unknown_step_400(client):
+    for bad in ("zzz", "", 5, None):
+        assert client.post("/api/run/S1", json={"hold_after": bad}, headers=H).status_code == 400
+
+
+def test_continue_when_not_held_409(client):
+    assert client.post("/api/continue", headers=H).status_code == 409
+
+
+def test_continue_needs_own_page(client):
+    assert client.post("/api/run/S1", json={"hold_after": "a"}, headers=H).status_code == 202
+    _wait(client, lambda s: s["held"])
+    assert client.post("/api/continue", headers={"X-GD-Attack": "1"}).status_code == 403
+    assert client.post("/api/continue", headers=H).status_code == 200
+
+
+def test_run_sh_hold_waits_for_the_file(tmp_path):
+    # The real hold_if from scenarios/S1/run.sh, run alone: it waits until hold is removed.
+    import re
+    import subprocess
+    from gd.attack.app import ROOT
+    fn = re.search(r"^hold_if\(\) \{.*?^\}", (ROOT / "scenarios/S1/run.sh").read_text(), re.S | re.M).group(0)
+    script = f'OUT_DIR="{tmp_path}"\n{fn}\nhold_if other\nhold_if initial_access\necho after'
+    p = subprocess.Popen(["bash", "-c", script], env={"S1_HOLD_AFTER": "initial_access", "PATH": "/usr/bin:/bin"},
+                         stdout=subprocess.PIPE, text=True)
+    hold = tmp_path / "hold"
+    for _ in range(50):
+        if hold.exists():
+            break
+        time.sleep(0.1)
+    assert hold.exists() and p.poll() is None
+    hold.unlink()
+    out, _ = p.communicate(timeout=5)
+    assert "holding after initial_access" in out and out.rstrip().endswith("after") and "holding after other" not in out

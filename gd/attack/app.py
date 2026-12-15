@@ -59,7 +59,7 @@ class Runner:
             stamp, n = f"{base}-{n}", n + 1
         return stamp
 
-    def start(self, name: str, sc: dict) -> bool:
+    def start(self, name: str, sc: dict, hold_after: str | None = None) -> bool:
         with self.lock:
             if self.running() or self.reaping:
                 return False
@@ -68,6 +68,9 @@ class Runner:
             log = self.log_dir / f"{name}-{stamp}.log"
             # The script records into exactly this dir, so status never shows another run's steps.
             env = {**os.environ, "GD_RUN_DIR": str(sc["runs"] / stamp)}
+            env.pop("S1_HOLD_AFTER", None)
+            if hold_after:  # the script waits after this step until /api/continue removes <run dir>/hold
+                env["S1_HOLD_AFTER"] = hold_after
             with open(log, "xb") as out:
                 # Own process group, so Stop ends the whole chain (bash, limactl, docker exec).
                 self.proc = subprocess.Popen(["bash", str(sc["script"])], cwd=ROOT, stdout=out, env=env,
@@ -158,17 +161,39 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> St
         run_dir = sc["runs"] / snap["run_dir"] if sc and snap["run_dir"] else None
         steps = _recorded(run_dir, "steps.jsonl") if run_dir else []
         commands = _recorded(run_dir, "commands.jsonl", need=("name", "target", "command")) if run_dir else []
-        return JSONResponse({**snap, "log": runner.tail(log), "steps": steps, "commands": commands})
+        held = bool(run_dir and snap["running"] and (run_dir / "hold").exists())
+        return JSONResponse({**snap, "log": runner.tail(log), "steps": steps, "commands": commands, "held": held})
 
-    def run(request):
+    async def run(request):
         if (denied := guard(request)) is not None:
             return denied
         name = request.path_params["name"]
         if name not in scenarios:
             return JSONResponse({"error": "NotFound", "detail": f"no scenario {name!r}"}, 404)
-        if not runner.start(name, scenarios[name]):
+        try:
+            body = await request.json() if await request.body() else {}
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Bad request", "detail": "body must be a JSON object"}, 400)
+        hold = body.get("hold_after")
+        if "hold_after" in body and hold not in {st["name"] for st in scenarios[name]["steps"]}:
+            return JSONResponse({"error": "Bad request", "detail": f"hold_after must be a step of {name}"}, 400)
+        if not runner.start(name, scenarios[name], hold):
             return JSONResponse({"error": "Busy", "detail": f"{runner.scenario} is still running or stopping"}, 409)
         return JSONResponse({"scenario": name, "started": runner.started}, 202)
+
+    def resume(request):
+        if (denied := guard(request)) is not None:
+            return denied
+        snap = runner.snapshot()
+        sc = scenarios.get(snap["scenario"] or "")
+        hold = sc["runs"] / snap["run_dir"] / "hold" if sc and snap["run_dir"] and snap["running"] else None
+        try:
+            hold.unlink()
+        except (AttributeError, FileNotFoundError):
+            return JSONResponse({"error": "Conflict", "detail": "no run is holding"}, 409)
+        return JSONResponse({"continued": True})
 
     def stop(request):
         if (denied := guard(request)) is not None:
@@ -181,6 +206,7 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> St
               Route("/api/status", status, methods=["GET"]),
               Route("/api/run/{name}", run, methods=["POST"]),
               Route("/api/stop", stop, methods=["POST"]),
+              Route("/api/continue", resume, methods=["POST"]),
               Mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))]
     return Starlette(routes=routes, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]), Middleware(_Headers)])

@@ -13,13 +13,15 @@ const hhmmss = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSe
 
 const state = { scenarios: [], sel: null, armed: false, status: null };
 
-async function api(method, url) {
+async function api(method, url, body) {
   // Custom header + same-origin Origin: the server refuses launches from any other page.
-  const r = await fetch(url, { method, cache: "no-store", headers: method === "POST" ? { "X-GD-Attack": "1" } : {} });
-  let body = null;
-  try { body = await r.json(); } catch (e) { /* non-JSON */ }
-  if (!r.ok) throw new Error(body && body.detail ? body.detail : `HTTP ${r.status}`);
-  return body;
+  const headers = method === "POST" ? { "X-GD-Attack": "1" } : {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(url, { method, cache: "no-store", headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  let out = null;
+  try { out = await r.json(); } catch (e) { /* non-JSON */ }
+  if (!r.ok) throw new Error(out && out.detail ? out.detail : `HTTP ${r.status}`);
+  return out;
 }
 
 function renderScenarios() {
@@ -44,9 +46,10 @@ function render() {
   const sent = new Map(mine ? (st.commands || []).map((c) => [c.name, c]) : []);
   $("chain").replaceChildren(...(sc ? sc.steps : []).map((x, i) => {
     const c = sent.get(x.name);
-    return el("li", { class: done.has(x.name) ? "done" : i === nowIdx ? "now" : null },
+    const held = st.held && i === nowIdx;
+    return el("li", { class: done.has(x.name) ? "done" : held ? "held" : i === nowIdx ? "now" : null },
       el("span", { class: "n" }, i + 1), el("span", { class: "tech" }, x.technique), el("span", {}, x.name.replace(/_/g, " ")),
-      el("span", { class: "host" }, x.host),
+      el("span", { class: "host" }, held ? "HELD" : x.host),
       x.explain ? el("div", { class: "explain" }, x.explain) : null,
       c ? el("div", { class: "cmd" }, el("span", { class: "to" }, `kali → ${c.target}`), el("code", {}, c.command)) : null);
   }));
@@ -55,6 +58,8 @@ function render() {
   $("arm").classList.toggle("on", state.armed);
   $("fire").disabled = !sc || running || !state.armed;
   $("stop").disabled = !running;
+  $("hold").disabled = running;
+  $("resume").hidden = !(mine && st.held);
   if (running) $("run-meta").textContent = `RUNNING ${st.scenario} · started ${st.started} UTC · ${done.size}/${sc ? sc.steps.length : "?"} steps`;
   else if (st.scenario) $("run-meta").textContent = `last: ${st.scenario} ${st.stopped ? "stopped" : st.exit_code === 0 ? "completed" : `failed (exit ${st.exit_code})`}`;
   else $("run-meta").textContent = "idle";
@@ -87,8 +92,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("fire").addEventListener("click", async () => {
     const id = state.sel;
     disarm();
-    try { await api("POST", `/api/run/${encodeURIComponent(id)}`); say(`${id} launched. Watch mission control.`, "ok"); }
+    const sc = state.scenarios.find((s) => s.id === id);
+    const hold = $("hold").checked && sc && sc.steps.length ? { hold_after: sc.steps[0].name } : undefined;
+    try {
+      await api("POST", `/api/run/${encodeURIComponent(id)}`, hold);
+      say(hold ? `${id} launched; it will hold after step 1. Approve containment in mission control, then CONTINUE.`
+        : `${id} launched. Watch mission control.`, "ok");
+    }
     catch (e) { say(e.message, "bad"); }
+    render();
+  });
+  $("resume").addEventListener("click", async () => {
+    try { await api("POST", "/api/continue"); say("Attack continuing.", "ok"); } catch (e) { say(e.message, "bad"); }
     render();
   });
   $("stop").addEventListener("click", async () => {

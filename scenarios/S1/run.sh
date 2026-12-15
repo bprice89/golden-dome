@@ -133,6 +133,19 @@ run_step() {
   fi
   printf '{"name":"%s","start":"%s","end":"%s","marker":"%s"}\n' "$name" "$start" "$end" "$mk" >> "$STEPS"
   echo "[s1] $name: $start -> $end (marker=$mk)"
+  hold_if "$name"
+}
+
+hold_if() {
+  # S1_HOLD_AFTER=<step>: wait after that step (demo: approve containment, then the attack resumes).
+  # The attack console's Continue removes the hold file; gives up after 10 minutes and carries on.
+  [ "${S1_HOLD_AFTER:-}" = "$1" ] || return 0
+  touch "$OUT_DIR/hold"
+  echo "[s1] holding after $1 (Continue in the attack console, or rm $OUT_DIR/hold)"
+  local waited=0
+  while [ -e "$OUT_DIR/hold" ] && [ "$waited" -lt 600 ]; do sleep 1; waited=$((waited + 1)); done
+  rm -f "$OUT_DIR/hold"
+  echo "[s1] resuming after $1"
 }
 
 require_file() {
