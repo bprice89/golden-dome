@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 
 from gd.agents.untrusted import flag_instructions
 from gd.config import Settings
+from gd.graph import record_edges
 from gd.ocsf import Finding, subject_entities
 from gd.pipeline.grouping import assign_case
 from gd.store import audit
@@ -27,6 +28,7 @@ def _store(conn: psycopg.Connection, f: Finding, raw: dict, settings: Settings, 
         eid = conn.execute("INSERT INTO entities (type, value) VALUES (%s, %s) ON CONFLICT (type, value) "
                            "DO UPDATE SET type = EXCLUDED.type RETURNING id", (etype, value)).fetchone()["id"]
         conn.execute("INSERT INTO alert_entities VALUES (%s, %s) ON CONFLICT DO NOTHING", (row["id"], eid))
+    record_edges(conn, row["id"], f)
     assign_case(conn, row["id"], settings)
     return row["id"]
 

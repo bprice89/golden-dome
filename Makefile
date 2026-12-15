@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -61,7 +61,14 @@ restart:
 s1:
 	bash scenarios/S1/run.sh
 
-# Mission control at http://127.0.0.1:8900 (read-only; run `make lab-inspect` once per VM first).
+# Benign nightly backup on gd-postgres; s2-check scores the newest run (or RUN=runs/S2/<ts>).
+s2:
+	bash scenarios/S2/run.sh
+
+s2-check:
+	uv run gd s2-check $(RUN)
+
+# Mission control at http://127.0.0.1:8900 (reads only, plus closing cases; run `make lab-inspect` once per VM first).
 mission:
 	uv run python -m gd.mission
 

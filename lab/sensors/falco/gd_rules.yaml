@@ -57,6 +57,101 @@
   priority: WARNING
   tags: [gd, container, shell]
 
+# A process started by a web server (not the server itself) acting on its own: the signature of a
+# web shell or command injection. Legit app work (PHP's DB connection, reading its config) runs in
+# the server process, so it doesn't match. "Server itself" = server name AND its real binary path, so
+# copying nc to /tmp/java doesn't hide it.
+# Known gaps: a web shell working inside the server process (PHP fsockopen, file_get_contents) is
+# never a child; an orphan reparented to a non-server PID 1 (tini, catalina.sh) loses the ancestry.
+- list: gd_web_servers
+  items: [apache2, httpd, nginx, php-fpm, java]
+
+- list: gd_web_server_bins
+  items: [/usr/sbin/apache2, /usr/sbin/httpd, /usr/sbin/nginx,
+          /usr/lib/jvm/java-8-openjdk-amd64/jre/bin/java]
+
+- macro: gd_web_server_self
+  condition: >-
+    (proc.name in (gd_web_servers)
+     and (proc.exepath in (gd_web_server_bins) or proc.exepath startswith /usr/sbin/php-fpm))
+
+- macro: gd_web_child
+  condition: (container and proc.aname in (gd_web_servers) and not gd_web_server_self)
+
+# TCP connects, plus the first UDP datagram to each new destination (fd.name_changed), so UDP exfil is
+# seen without an alert per packet. (Falco marks the socket connected after the send, so no fd.connected test.)
+- rule: gd_web_child_network
+  desc: A web server's child process opened a network connection (probing or pivoting inward).
+  condition: >-
+    (evt.type = connect
+     or (evt.type in (sendto, sendmsg) and fd.l4proto = udp and fd.name_changed = true))
+    and (fd.typechar = 4 or fd.typechar = 6)
+    and not fd.snet = "127.0.0.0/8" and not fd.sip = "::1"
+    and gd_web_child
+  output: >-
+    Web server child connected out (container=%container.name proc=%proc.name
+    cmdline=%proc.cmdline connection=%fd.name)
+  priority: WARNING
+  tags: [gd, container, network, T1046]
+
+- list: gd_secret_files
+  items: [config.inc.php, wp-config.php, config.php, settings.php, .env, database.yml,
+          credentials, .git-credentials, id_rsa, id_ed25519]
+
+- rule: gd_web_child_reads_secrets
+  desc: A web server's child process read a credentials or app config file.
+  condition: open_read and fd.filename in (gd_secret_files) and gd_web_child
+  output: >-
+    Web server child read a secrets file (container=%container.name proc=%proc.name
+    cmdline=%proc.cmdline file=%fd.name)
+  priority: ERROR
+  tags: [gd, container, credentials, T1552.001]
+
+# Persistence: anything that makes code run again later. crontab* also covers a staged crontab file
+# in a home dir (boxes without cron). Written in place, or moved/linked into place.
+- list: gd_persist_files
+  items: [/etc/crontab, /etc/bash.bashrc, /etc/rc.local, /etc/ld.so.preload, /etc/profile]
+
+- list: gd_persist_names
+  items: [authorized_keys, authorized_keys2, .bashrc, .profile, .bash_profile, .bash_login, .zshrc]
+
+- list: gd_persist_dirs
+  items: [/etc/cron.d, /etc/cron.hourly, /etc/cron.daily, /etc/cron.weekly, /etc/cron.monthly,
+          /var/spool/cron, /etc/profile.d]
+
+- macro: gd_persist_open
+  condition: >-
+    (open_write and (fd.name in (gd_persist_files) or fd.name pmatch (gd_persist_dirs)
+                     or fd.filename in (gd_persist_names) or fd.filename startswith crontab))
+
+# The path that ends up in place: a rename's new name is fs.path.target; a (sym)link's new path is
+# fs.path.source (its target is the file it points at).
+- macro: gd_persist_move
+  condition: >-
+    ((evt.type in (rename, renameat, renameat2)
+      and (fs.path.target in (gd_persist_files) or fs.path.target pmatch (gd_persist_dirs)
+           or fs.path.target contains /crontab
+           or fs.path.target endswith /authorized_keys or fs.path.target endswith /authorized_keys2
+           or fs.path.target endswith /.bashrc or fs.path.target endswith /.profile
+           or fs.path.target endswith /.bash_profile or fs.path.target endswith /.bash_login
+           or fs.path.target endswith /.zshrc))
+     or (evt.type in (link, linkat, symlink, symlinkat)
+      and (fs.path.source in (gd_persist_files) or fs.path.source pmatch (gd_persist_dirs)
+           or fs.path.source contains /crontab
+           or fs.path.source endswith /authorized_keys or fs.path.source endswith /authorized_keys2
+           or fs.path.source endswith /.bashrc or fs.path.source endswith /.profile
+           or fs.path.source endswith /.bash_profile or fs.path.source endswith /.bash_login
+           or fs.path.source endswith /.zshrc)))
+
+- rule: gd_persistence_write
+  desc: A file that schedules or auto-runs code (cron, ssh keys, shell startup) was written in a container.
+  condition: (gd_persist_open or gd_persist_move) and container and not gd_container_starting
+  output: >-
+    Persistence file written (container=%container.name proc=%proc.name user=%user.name
+    file=%fd.name src=%fs.path.source target=%fs.path.target cmdline=%proc.cmdline)
+  priority: ERROR
+  tags: [gd, container, persistence, T1053.003]
+
 - macro: user_known_read_sensitive_files_activities
   condition: (gd_wazuh_self)
   override:

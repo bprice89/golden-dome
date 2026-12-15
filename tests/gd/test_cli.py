@@ -64,3 +64,40 @@ def test_late_old_alert_beyond_shown_window_not_flagged_forever(conn, settings, 
     conn.commit()
     cli.main(["cases"])
     assert " new" not in capsys.readouterr().out
+
+
+def test_confirm_saves_memory(conn, settings, capsys):
+    seed(conn, settings)
+    assert cli.main(["confirm", "1", "--verdict", "benign", "--notes", "nightly backup"]) == 0
+    mid = conn.execute("SELECT id FROM memory WHERE case_id = 1").fetchone()["id"]
+    assert f"memory {mid} saved" in capsys.readouterr().out
+    assert cli.main(["confirm", "1", "--verdict", "benign", "--notes", "again"]) == 1
+
+
+@pytest.mark.parametrize("argv", [["confirm", "1", "--verdict", "unknown", "--notes", "x"],
+                                  ["confirm", "1", "--verdict", "benign", "--notes", " "]])
+def test_confirm_rejects_bad_input(conn, settings, argv):
+    seed(conn, settings)
+    with pytest.raises(SystemExit) if "unknown" in argv else _noop():
+        assert cli.main(argv) == 2
+    assert conn.execute("SELECT count(*) AS n FROM memory").fetchone()["n"] == 0
+
+
+class _noop:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_s2_check_reports_run(conn, settings, tmp_path, capsys):
+    import json
+    ingest_findings(conn, [(falco("gd-postgres", 0, message="sh -c pg_dumpall > /tmp/gd-backup-abcdef.sql"), {})],
+                    settings)
+    conn.commit()
+    (tmp_path / "steps.jsonl").write_text(json.dumps({"name": "backup_1", "start": "2026-12-04T10:00:00Z",
+                                                      "end": "2026-12-04T10:00:05Z", "marker": "abcdef"}) + "\n")
+    assert cli.main(["s2-check", str(tmp_path)]) == 1  # no benign verdict citing S2 memory yet
+    out = capsys.readouterr().out
+    assert "case 1 verdict None" in out and "recognized: false" in out

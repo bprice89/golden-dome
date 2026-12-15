@@ -1,10 +1,10 @@
+import base64
 import random
 import subprocess
 import time
 import uuid
 
 import pytest
-
 from conftest import docker, vm
 from test_isolation import _nets
 from wazuh_client import wait_for_doc, wazuh_api
@@ -295,6 +295,66 @@ def _wait_older_than(container: str, seconds: int = 65):
         time.sleep(seconds - age)
 
 
+def test_builtin_falco_rule_names_the_container():
+    # Falco's built-in rules print no container fields; append_output adds them so the alert names
+    # the machine instead of the VM. The marker rides in cat's argv (a second, missing file).
+    marker, since = uuid.uuid4().hex, _now()
+    vm(f"sudo docker exec gd-dvwa cat /etc/shadow /gd-attr-{marker}", check=False)  # 2nd file missing: rc 1
+    doc = wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
+        {"match_phrase": {"location": FALCO}},
+        {"match_phrase": {"full_log": "Sensitive file opened"}},
+        {"match_phrase": {"full_log": marker}},
+        {"range": {"@timestamp": {"gte": since}}}]}}, timeout_s=300)
+    assert doc["data"]["output_fields"]["container"]["name"] == "gd-dvwa", doc["data"]
+
+
+def _as_web_child(container: str, script: str, marker: str) -> None:
+    """Run `script` under a fake web-server parent: a copy of sh named apache2, so its children have an
+    ancestor called apache2 while not being the real server binary. The script travels base64-encoded,
+    so no shell quoting can mangle it."""
+    b64, m = base64.b64encode(script.encode()).decode(), marker[:6]
+    vm(f"sudo docker exec {container} sh -c 'cp /bin/sh /tmp/apache2-{m} && ln -sf /tmp/apache2-{m} /tmp/apache2 && "
+       f"echo {b64} | base64 -d > /tmp/gd-{m}.sh && /tmp/apache2 /tmp/gd-{m}.sh; "
+       f"rm -f /tmp/apache2 /tmp/apache2-{m} /tmp/gd-{m}.sh'", check=False)
+
+
+def _wait_rule(rule: str, since: str, *phrases: str):
+    return wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
+        {"match_phrase": {"location": FALCO}}, {"match_phrase": {"full_log": rule}},
+        *({"match_phrase": {"full_log": p}} for p in phrases),
+        {"range": {"@timestamp": {"gte": since}}}]}}, timeout_s=300)
+
+
+def test_renamed_tool_under_web_server_still_alerts():
+    # Copying nc to /tmp/java gives it a server's name but not the server's binary path.
+    marker, since = uuid.uuid4().hex, _now()
+    _as_web_child("gd-dvwa", f"cp /usr/bin/nc /tmp/java; /tmp/java -z -w1 gd-redis 6379 # {marker}; rm -f /tmp/java",
+                  marker)
+    doc = _wait_rule("gd_web_child_network", since, "proc=java", "6379")
+    assert doc["data"]["output_fields"]["container"]["name"] == "gd-dvwa", doc["data"]
+
+
+def test_unconnected_udp_from_web_child_alerts():
+    # sendto on an unconnected UDP socket (no connect syscall): first datagram to a new destination.
+    marker, since = uuid.uuid4().hex, _now()
+    perl = ("perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(Proto=>q(udp));"
+            "$s->send(q(x),0,pack_sockaddr_in(5353,inet_aton(q(gd-redis))))'")
+    _as_web_child("gd-dvwa", perl, marker)
+    _wait_rule("gd_web_child_network", since, "proc=perl")
+
+
+@pytest.mark.parametrize("how", ["rename", "symlink"])
+def test_persistence_moved_into_place_alerts(how):
+    # Written elsewhere, then moved or linked into a cron dir / authorized_keys: no open_write on the target.
+    _wait_older_than(SSH_BOX)
+    marker, since = uuid.uuid4().hex, _now()
+    tgt = {"rename": f"/etc/cron.d/gd-{marker}", "symlink": "/root/.ssh/authorized_keys"}[how]
+    op = {"rename": f"mv /tmp/gd-{marker} {tgt}", "symlink": f"ln -sf /tmp/gd-{marker} {tgt}"}[how]
+    vm(f"sudo docker exec {SSH_BOX} sh -c 'mkdir -p /etc/cron.d /root/.ssh && echo x > /tmp/gd-{marker} && "
+       f"{op}; rm -f {tgt} /tmp/gd-{marker}'")
+    _wait_rule("gd_persistence_write", since, marker if how == "rename" else "authorized_keys")
+
+
 def test_double_forked_shell_in_container_alerts():
     # An orphan is reparented to PID 1 (tini) before it execs; the startup exception must not cover it.
     _wait_older_than(SSH_BOX)
@@ -376,3 +436,24 @@ def test_sensors_survive_reboot():
         except TimeoutError:
             pass
     pytest.fail("Falco never detected the shell exec after reboot (4 attempts)")
+
+
+@pytest.mark.parametrize("rule, tech, level, run, phrases", [
+    ("gd_persistence_write", "T1053.003", 10,
+     lambda m: vm(f"sudo docker exec {SSH_BOX} sh -c 'mkdir -p /etc/cron.d && echo x > /tmp/gd-{m} && "
+                  f"mv /tmp/gd-{m} /etc/cron.d/gd-{m}; rm -f /etc/cron.d/gd-{m}'"), lambda m: [m]),
+    # Web-child commands carry no marker in their command line: match what the alert itself says.
+    ("gd_web_child_reads_secrets", "T1552.001", 10,
+     lambda m: _as_web_child("gd-dvwa", "cat /var/www/html/config/config.inc.php >/dev/null", m),
+     lambda m: ["container=gd-dvwa", "config.inc.php"]),
+    ("gd_web_child_network", "T1046", 7,
+     lambda m: _as_web_child("gd-dvwa", "nc -z -w1 gd-redis 6379", m), lambda m: ["proc=nc", "6379"]),
+])
+def test_falco_technique_reaches_rule_mitre(rule, tech, level, run, phrases):
+    # Falco tags its own rules with ATT&CK ids; Wazuh must carry them in rule.mitre at the same level.
+    _wait_older_than(SSH_BOX)
+    marker, since = uuid.uuid4().hex, _now()
+    run(marker)
+    doc = _wait_rule(rule, since, *phrases(marker))
+    assert tech in doc["rule"].get("mitre", {}).get("id", []), doc["rule"]
+    assert doc["rule"]["level"] == level, doc["rule"]

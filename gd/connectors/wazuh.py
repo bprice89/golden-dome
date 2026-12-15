@@ -31,6 +31,8 @@ class WazuhConnector:
         """Docs matching query, oldest first, each `_source` plus its `_id`. Alert/archive indices only."""
         if index not in ("wazuh-alerts-*", "wazuh-archives-*"):
             raise ValueError(f"index not allowed: {index!r}")
+        if not 1 <= size <= 100:
+            raise ValueError(f"size must be 1-100, got {size}")
         r = self._client.post(f"/{index}/_search", json={"size": size, "query": query,
                                                         "sort": [{"@timestamp": "asc"}]})
         r.raise_for_status()

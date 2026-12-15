@@ -81,7 +81,8 @@ def test_score_takes_earliest_hit_across_items():
             return [{"_id": "early", "@timestamp": "2026-12-04T16:00:02.000Z"}]
         return []
     a = s1.score(STEPS, exp, search, dvwa_ip="x")[0]
-    assert (a.doc_id, a.ttd_s) == ("early", 2.0)
+    # Earliest sighting sets the time; the step still links to its (later) alert.
+    assert (a.doc_id, a.ttd_s) == ("late", 2.0)
 
 
 def test_search_request_and_result():
@@ -116,3 +117,21 @@ def test_marker_item_on_markerless_step_stays_capped():
     steps = [{**STEPS[0], "marker": ""}, STEPS[1]]
     q = s1.step_queries(steps, 0, [{"index": "alerts", "text_contains": ["{marker}"]}], "10.0.0.1")[0][1]
     assert q["bool"]["filter"][-1]["range"]["@timestamp"]["lte"] == "2026-12-04T16:01:00.000Z"
+
+
+def test_step_points_at_its_alert_when_one_exists():
+    # Detection time = first sighting by any sensor; but if an alert matched too, the step links to it,
+    # so it counts as triageable instead of archive-only.
+    exp = {"steps": [dict(EXPECTED["steps"][0], expect_any=[{"index": "archives", "text_contains": "raw"},
+                                                             {"index": "alerts", "text_contains": "alert"}]),
+                     EXPECTED["steps"][1]]}
+
+    def search(index, query):
+        q = json.dumps(query)
+        if '"raw"' in q:
+            return [{"_id": "raw", "@timestamp": "2026-12-04T16:00:02.000Z"}]
+        if '"alert"' in q:
+            return [{"_id": "alert", "@timestamp": "2026-12-04T16:00:04.000Z"}]
+        return []
+    a = s1.score(STEPS, exp, search, dvwa_ip="x")[0]
+    assert (a.ttd_s, a.doc_id, a.doc_index) == (2.0, "alert", "wazuh-alerts-*")

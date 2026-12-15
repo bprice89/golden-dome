@@ -15,7 +15,7 @@ Primary use: watching live during an attack run (S1). Secondary: digging into on
 1. One live screen, "war room" style (owner's pick, mockup A in `.superpowers/brainstorm/`, described in §6), updating every 2–3 s.
 2. Click a case → slide-over drawer with everything about that case and its triage runs, including the exact prompt the model saw.
 3. Replace the `mission/` throwaway spike; keep its useful panels (S1 timeline, ATT&CK coverage, node states).
-4. Read-only end to end: the UI can't change Golden Dome, the lab, or Wazuh.
+4. Read-only end to end: the UI can't change Golden Dome, the lab, or Wazuh. (Superseded 2026-12-15: closing a case is allowed; see Amendment.)
 
 ## 3. Non-goals
 
@@ -70,7 +70,7 @@ Polling (not websockets/SSE) for v0; switching to SSE later is contained in the 
 - **Postgres:** new migration creates role `gd_mission` with `LOGIN` and `SELECT` only on the gd tables (and default privileges for future tables); password `GD_MISSION_PASSWORD` in `.env` (+ `.env.example`). The app connects as `gd_mission` with `default_transaction_read_only = on` as a second guard.
 - **Wazuh:** use `gd_reader` (read-only, already exists) via `gd.connectors` settings — never the admin creds the spike used.
 - **Lab node state:** via the `gd-lab-inspect` wrapper (§6), cached 4 s; network membership/IPs cached 60 s. Wrapper and sudoers rule are installed by `lab/provision/` (idempotent, part of `make sensors-up` or a new provision step).
-- **Endpoints:** GET only. Starlette app exposes no other methods; a test asserts POST/PUT/DELETE return 405 on every route.
+- **Endpoints:** GET only. Starlette app exposes no other methods; a test asserts POST/PUT/DELETE return 405 on every route. (Except the close route; see Amendment.)
 
 ### 7.3 Endpoints (JSON)
 | Path | Source | Content |
@@ -107,7 +107,7 @@ Node ↔ IP mapping: `gd-lab-inspect net <name>` per lab network, cached 60 s. S
 1. During an S1 run, the owner sees within ~30 s: alerts streaming, the gd-dvwa and gd-ssh cases opening, verdicts arriving, kali→dvwa→ssh paths lighting up.
 2. Clicking a case shows why the model said what it said, including the prompt.
 3. Rejected and dead work is visible without opening a terminal.
-4. No write path exists (tests prove it).
+4. No write path exists (tests prove it). (Superseded 2026-12-15: one guarded close route; see Amendment.)
 
 ## 9. Spec updates in the same branch
 
@@ -117,3 +117,12 @@ Node ↔ IP mapping: `gd-lab-inspect net <name>` per lab network, cached 60 s. S
 ## 10. Left to the builder
 
 Exact pixel layout, colors within the war-room palette, animation timing, polling interval (2–3 s), component structure inside `gd/mission/`, query shapes.
+
+## Amendment (2026-12-15): closing a case from the board
+
+One write route: `POST /api/case/{id}/close` with `{"reason": "..."}` (1-500 chars). Every read still uses
+the SELECT-only `gd_mission` role; this handler alone opens a connection as the core role and calls
+`gd.cases.close_case` (grouping lock, audited as actor `mission-control`). Guards, same as the attack
+console: TrustedHost (127.0.0.1/localhost), a custom `X-GD-Action: 1` header (forces a CORS preflight the
+app never answers) and an `Origin` of the page itself. Cost: the mission process now holds core-role
+credentials, so a bug in that one handler could write; reads cannot.

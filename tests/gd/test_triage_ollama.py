@@ -21,6 +21,18 @@ def test_model_digest_pinned(settings):
     assert digest == PINS["OLLAMA_TRIAGE_DIGEST"]
 
 
+def test_embed_model_digest_pinned(settings):
+    assert settings.ollama_embed_model == PINS["OLLAMA_EMBED_MODEL"]
+    tags = httpx.get(f"{settings.ollama_url}/api/tags").json()["models"]
+    digest = next(m["digest"] for m in tags if m["name"] == settings.ollama_embed_model)
+    assert digest == PINS["OLLAMA_EMBED_DIGEST"]
+
+
+def test_real_embedder_returns_768_dims(settings):
+    from gd.memory import OllamaEmbedder
+    assert len(OllamaEmbedder(settings.ollama_url, settings.ollama_embed_model).embed("shell in gd-dvwa")) == 768
+
+
 def test_real_model_returns_valid_note(conn, settings):
     ids = ingest_findings(conn, [
         (falco("gd-dvwa", 0, severity_id=3, title="Falco: Run shell untrusted (Warning)",

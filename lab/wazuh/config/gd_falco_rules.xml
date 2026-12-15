@@ -32,4 +32,28 @@
     <field name="priority">^Notice$</field>
     <description>Falco: $(rule) ($(priority))</description>
   </rule>
+
+  <!-- ATT&CK: our Falco rules tag each event with a technique id (data.tags, decoded as the text "['T1053.003', ...]"). Carry it
+       into rule.mitre so Wazuh's ATT&CK views and Golden Dome's alert techniques see it. Each child
+       hangs off the level rule for that Falco rule's priority, so the level is unchanged. -->
+  <rule id="100110" level="7">
+    <if_sid>100103</if_sid>
+    <field name="tags">T1046</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1046</id></mitre>
+  </rule>
+
+  <rule id="100111" level="10">
+    <if_sid>100102</if_sid>
+    <field name="tags">T1552.001</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+
+  <rule id="100112" level="10">
+    <if_sid>100102</if_sid>
+    <field name="tags">T1053.003</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1053.003</id></mitre>
+  </rule>
 </group>
