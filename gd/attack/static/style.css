@@ -45,6 +45,12 @@ h5 { margin: 0 0 10px; font-size: 11px; letter-spacing: .12em; text-transform: u
 .steps li.done .n { background: var(--red); border-color: var(--red); color: #fff; box-shadow: 0 0 10px var(--red); }
 .steps li.now { color: #fff; border-color: var(--amber); animation: firing 1s ease-in-out infinite; }
 .steps li.now .n { border-color: var(--amber); color: var(--amber); }
+.steps .explain { grid-column: 2 / -1; font-size: 12px; color: var(--dim); line-height: 1.35; }
+.steps li.done .explain, .steps li.now .explain { color: var(--text); }
+.steps .cmd { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 3px; }
+.steps .cmd .to { font: 10px var(--mono); color: var(--red2); text-transform: uppercase; letter-spacing: .06em; }
+.steps .cmd code { font: 12px var(--mono); color: #fff; background: rgba(0, 0, 0, .35); border: 1px solid rgba(255, 64, 96, .3);
+  border-radius: 4px; padding: 4px 6px; white-space: pre-wrap; word-break: break-all; }
 .controls { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
 .btn { font: 800 14px var(--mono); letter-spacing: .2em; padding: 10px 22px; border-radius: 6px; cursor: pointer; border: 1px solid; background: transparent; }
 .btn:disabled { opacity: .3; cursor: not-allowed; }

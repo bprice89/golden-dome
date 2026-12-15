@@ -33,7 +33,8 @@ def default_scenarios() -> dict:
     spec = s1.load_expected()
     return {"S1": {"title": "Web exploit on DVWA -> credential theft -> pivot to SSH/Redis -> persistence",
                    "script": ROOT / "scenarios" / "S1" / "run.sh", "runs": s1.RUNS_DIR,
-                   "steps": [{k: st[k] for k in ("name", "technique", "host")} for st in spec["steps"]]}}
+                   "steps": [{k: st.get(k, "") for k in ("name", "technique", "host", "explain")}
+                             for st in spec["steps"]]}}
 
 
 class Runner:
@@ -115,17 +116,24 @@ class Runner:
         return "\n".join(text.splitlines()[-LOG_TAIL:])
 
 
-def _recorded_steps(run_dir: Path) -> list[dict]:
-    """Steps this launch has recorded so far."""
-    f = run_dir / "steps.jsonl"
+MAX_COMMAND = 2000
+
+
+def _recorded(run_dir: Path, name: str, need: tuple[str, ...] = ("name",)) -> list[dict]:
+    """JSON objects this launch has written so far (steps.jsonl, commands.jsonl), keeping only rows whose
+    `need` fields are strings; long strings cut."""
+    f = run_dir / name
     if not f.exists():
         return []
     out = []
-    for line in f.read_text().splitlines():
+    for line in f.read_text(errors="replace").splitlines():
         try:
-            out.append(json.loads(line))
+            row = json.loads(line)
         except ValueError:
-            pass  # line being written
+            continue  # line being written
+        if isinstance(row, dict) and all(isinstance(row.get(k), str) for k in need):
+            out.append({k: (v[:MAX_COMMAND] + "…" if isinstance(v, str) and len(v) > MAX_COMMAND else v)
+                        for k, v in row.items()})
     return out
 
 
@@ -147,8 +155,10 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> St
         snap = runner.snapshot()
         sc = scenarios.get(snap["scenario"] or "")
         log = snap.pop("log_path")
-        steps = _recorded_steps(sc["runs"] / snap["run_dir"]) if sc and snap["run_dir"] else []
-        return JSONResponse({**snap, "log": runner.tail(log), "steps": steps})
+        run_dir = sc["runs"] / snap["run_dir"] if sc and snap["run_dir"] else None
+        steps = _recorded(run_dir, "steps.jsonl") if run_dir else []
+        commands = _recorded(run_dir, "commands.jsonl", need=("name", "target", "command")) if run_dir else []
+        return JSONResponse({**snap, "log": runner.tail(log), "steps": steps, "commands": commands})
 
     def run(request):
         if (denied := guard(request)) is not None:

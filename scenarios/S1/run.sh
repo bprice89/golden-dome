@@ -16,6 +16,8 @@ OUT_DIR="${GD_RUN_DIR:-$ROOT/runs/S1/$(date -u +%Y%m%dT%H%M%SZ)}"  # attack cons
 mkdir -p "$OUT_DIR"
 STEPS="$OUT_DIR/steps.jsonl"
 : > "$STEPS"
+COMMANDS="$OUT_DIR/commands.jsonl"  # what the attacker sends, per step, as it starts (attack console)
+: > "$COMMANDS"
 # Record gd-dvwa's address so this run is scored later against the IP it had now.
 limactl shell "$VM" -- sudo docker inspect -f '{{(index .NetworkSettings.Networks "gd-internal").IPAddress}}' gd-dvwa \
   > "$OUT_DIR/dvwa_ip"
@@ -110,6 +112,11 @@ run_step() {
   local name="$1" payload="$2" mk="$3"; shift 3
   local start resp end
   start=$(vm_now)
+  # For the attack console, only when really sent. JSON via python so quotes survive; display only, never fatal.
+  if [ "$SKIP_ATTACK" != 1 ]; then
+    python3 -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "start": sys.argv[2], "target": "gd-dvwa ping form (runs: ping -c 4 <input>)", "command": sys.argv[3]}))' \
+      "$name" "$start" "$payload" >> "$COMMANDS" || true
+  fi
   if [ "$SKIP_ATTACK" = 1 ]; then
     resp=""
   else

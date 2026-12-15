@@ -40,9 +40,16 @@ function render() {
   const done = new Set(mine ? (st.steps || []).map((x) => x.name) : []);
   const nowIdx = mine && st.running ? sc.steps.findIndex((x) => !done.has(x.name)) : -1;
   $("chain-title").textContent = sc ? sc.title : "Pick a scenario";
-  $("chain").replaceChildren(...(sc ? sc.steps : []).map((x, i) => el("li", { class: done.has(x.name) ? "done" : i === nowIdx ? "now" : null },
-    el("span", { class: "n" }, i + 1), el("span", { class: "tech" }, x.technique), el("span", {}, x.name.replace(/_/g, " ")),
-    el("span", { class: "host" }, x.host))));
+  // The exact input the attacker sent for each step (from this launch), shown as text, never as HTML.
+  const sent = new Map(mine ? (st.commands || []).map((c) => [c.name, c]) : []);
+  $("chain").replaceChildren(...(sc ? sc.steps : []).map((x, i) => {
+    const c = sent.get(x.name);
+    return el("li", { class: done.has(x.name) ? "done" : i === nowIdx ? "now" : null },
+      el("span", { class: "n" }, i + 1), el("span", { class: "tech" }, x.technique), el("span", {}, x.name.replace(/_/g, " ")),
+      el("span", { class: "host" }, x.host),
+      x.explain ? el("div", { class: "explain" }, x.explain) : null,
+      c ? el("div", { class: "cmd" }, el("span", { class: "to" }, `kali → ${c.target}`), el("code", {}, c.command)) : null);
+  }));
   const running = !!st.running;
   $("arm").disabled = !sc || running;
   $("arm").classList.toggle("on", state.armed);

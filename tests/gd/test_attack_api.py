@@ -18,6 +18,10 @@ def scenario(tmp_path):
 set -e
 d="${{GD_RUN_DIR:-{runs}/$(date -u +%Y%m%dT%H%M%SZ)}}"; mkdir -p "$d"
 echo "[s1] starting"
+echo '{{"name":"a","start":"x","target":"gd-dvwa ping form","command":"127.0.0.1 ; echo <b>hi</b>"}}' >> "$d/commands.jsonl"
+echo 'not json' >> "$d/commands.jsonl"
+echo '[1]' >> "$d/commands.jsonl"
+echo '{{"name":"x","command":{{"a":1}}}}' >> "$d/commands.jsonl"
 echo '{{"name":"a","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
 echo "[s1] step a done"
 sleep "${{FAKE_SLEEP:-0.3}}"
@@ -131,7 +135,9 @@ def test_steps_come_from_this_launch_only(client, scenario):
     other = scenario["S1"]["runs"] / "29991231T235959Z"
     other.mkdir(parents=True)
     (other / "steps.jsonl").write_text('{"name":"zzz"}\n')
-    assert [x["name"] for x in client.get("/api/status").json()["steps"]] == ["a", "b"]
+    (other / "commands.jsonl").write_text('{"name":"zzz","target":"t","command":"c"}\n')
+    now = client.get("/api/status").json()
+    assert [x["name"] for x in now["steps"]] == ["a", "b"] and [c["name"] for c in now["commands"]] == ["a"]
     assert s["run_dir"] and (scenario["S1"]["runs"] / s["run_dir"]).exists()
 
 
@@ -187,3 +193,32 @@ def test_stop_kills_children_that_ignore_term(scenario, tmp_path, monkeypatch):
     while c.post("/api/run/S1", headers=H).status_code == 409 and time.monotonic() < deadline:
         time.sleep(0.05)
     c.post("/api/stop", headers=H)
+
+
+def test_status_shows_the_commands_this_launch_sent(client):
+    assert client.post("/api/run/S1", headers=H).status_code == 202
+    s = _wait_done(client)
+    assert s["commands"] == [{"name": "a", "start": "x", "target": "gd-dvwa ping form",
+                              "command": "127.0.0.1 ; echo <b>hi</b>"}]  # bad line skipped; text kept as-is
+
+
+def test_long_commands_are_cut(tmp_path):
+    from gd.attack.app import _recorded
+    (tmp_path / "commands.jsonl").write_text('{"name": "a", "command": "' + "x" * 5000 + '"}\n')
+    (c,) = _recorded(tmp_path, "commands.jsonl", need=("name", "command"))
+    assert c["command"] == "x" * 2000 + "…"
+
+
+def test_every_s1_step_explains_itself():
+    from gd.attack.app import default_scenarios
+    steps = default_scenarios()["S1"]["steps"]
+    assert len(steps) == 6 and all(len(st.get("explain", "")) > 20 for st in steps), steps
+
+
+def test_skip_mode_records_no_commands():
+    # S1_SKIP_ATTACK=1 sends nothing, so the console must not show anything as "sent".
+    from gd.attack.app import ROOT
+    body = (ROOT / "scenarios" / "S1" / "run.sh").read_text()
+    rec = body.index('>> "$COMMANDS"')
+    guard = body.rfind('if [ "$SKIP_ATTACK" != 1 ]', 0, rec)
+    assert guard != -1 and rec - guard < 400 and "|| true" in body[rec:rec + 60]
