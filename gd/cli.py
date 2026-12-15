@@ -5,6 +5,10 @@ import sys
 from pathlib import Path
 
 from gd.cases import FRESH_SQL, close_case
+from gd.actions import client as executor_client
+from gd.actions import policy as action_policy
+from gd.actions import store as action_store
+from gd.actions.store import Proposal
 from gd.config import ROOT, load_settings
 from gd.memory import VERDICTS, confirm_case
 from gd.store.db import connect
@@ -65,6 +69,53 @@ def _s2_check(conn, run: str | None) -> int:
     return 0 if r["recognized"] else 1
 
 
+executor_send = executor_client.send  # tests swap in a fake executor
+
+
+def _actions(conn, case_id: int | None) -> int:
+    rows = conn.execute("SELECT id, case_id, kind, target, params, status FROM actions "
+                        "WHERE %s::bigint IS NULL OR case_id = %s ORDER BY id", (case_id, case_id)).fetchall()
+    for r in rows:
+        extra = " ".join(f"{k}={v}" for k, v in (r["params"] or {}).items())
+        print(f"{r['id']:>5}  case {r['case_id']:<5} {r['kind']:<18} {r['target']:<12} {r['status']:<20} {extra}")
+    return 0
+
+
+def _action(conn, args, settings) -> int:
+    if args.op == "propose":
+        try:
+            p = Proposal(kind=args.kind, target=args.target, ip=args.ip, pid=args.pid, rationale=args.reason)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        reason = action_policy.check(conn, args.id, p)
+        aid = action_store.add(conn, args.id, p, "analyst", reason, actor="cli")
+        conn.commit()
+        if reason:
+            print(f"action {aid} blocked by policy: {reason}", file=sys.stderr)
+            return 1
+        print(f"action {aid} proposed; approve with: gd action approve {aid}")
+        return 0
+    if args.op == "reject":
+        done = action_store.reject(conn, args.id, args.note, actor="cli")
+        conn.commit()
+        print(f"action {args.id} rejected" if done else f"action {args.id} is not proposed",
+              file=sys.stdout if done else sys.stderr)
+        return 0 if done else 1
+    undo = args.op == "undo"
+    row = (action_store.begin_undo if undo else action_store.approve)(conn, args.id, actor="cli")
+    conn.commit()  # approval is on record before the lab changes
+    if row is None:
+        print(f"action {args.id} cannot be {'undone' if undo else 'approved'} now", file=sys.stderr)
+        return 1
+    ok, result = executor_send(settings, row, "undo" if undo else "do")
+    (action_store.record_undo if undo else action_store.record)(conn, args.id, ok, result, actor="cli")
+    conn.commit()
+    print(f"action {args.id} {('undone' if undo else 'executed') if ok else 'failed'}: {result}",
+          file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gd")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -77,6 +128,21 @@ def main(argv: list[str] | None = None) -> int:
     confirm.add_argument("id", type=int)
     confirm.add_argument("--verdict", required=True, choices=VERDICTS)
     confirm.add_argument("--notes", required=True, help="why: what this activity is")
+    sub.add_parser("actions", help="list containment actions").add_argument("case", type=int, nargs="?")
+    act = sub.add_parser("action", help="propose, approve, reject or undo a containment action (audited)")
+    ops = act.add_subparsers(dest="op", required=True)
+    prop = ops.add_parser("propose", help="propose an action on a case (policy gate applies)")
+    prop.add_argument("id", type=int, help="case id")
+    prop.add_argument("--kind", required=True, choices=list(action_store.KINDS))
+    prop.add_argument("--target", required=True, help="lab container, e.g. gd-dvwa")
+    prop.add_argument("--ip")
+    prop.add_argument("--pid", type=int)
+    prop.add_argument("--reason", required=True)
+    for op in ("approve", "undo"):
+        ops.add_parser(op).add_argument("id", type=int, help="action id")
+    rej = ops.add_parser("reject")
+    rej.add_argument("id", type=int, help="action id")
+    rej.add_argument("--note", required=True)
     sub.add_parser("s2-check", help="was the newest S2 run recognized from memory?").add_argument(
         "run", nargs="?", help="runs/S2/<ts> (default: newest)")
     args = p.parse_args(argv)
@@ -86,7 +152,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "confirm" and not args.notes.strip():
         print("confirming a verdict needs notes", file=sys.stderr)
         return 2
-    with connect(load_settings()) as conn:
+    if args.cmd == "action" and args.op in ("propose", "reject") and not (args.reason if args.op == "propose"
+                                                                         else args.note).strip():
+        print("a reason/note is required", file=sys.stderr)
+        return 2
+    settings = load_settings()
+    with connect(settings) as conn:
+        if args.cmd == "actions":
+            return _actions(conn, args.case)
+        if args.cmd == "action":
+            return _action(conn, args, settings)
         if args.cmd == "s2-check":
             return _s2_check(conn, args.run)
         if args.cmd == "confirm":

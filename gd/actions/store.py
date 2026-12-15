@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from gd.store import audit
 
 Kind = Literal["isolate_container", "pause_container", "block_ip", "kill_process"]
+KINDS = ("isolate_container", "pause_container", "block_ip", "kill_process")
 REVERSIBLE = ("isolate_container", "pause_container", "block_ip")
 
 
