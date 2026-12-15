@@ -31,6 +31,9 @@ class Settings(BaseModel):
     infra_ips: list[str] = []  # e.g. the Wazuh manager's lab-network addresses
     investigate_delay_s: int = 60         # let archive events settle before gathering evidence
     investigate_cooldown_s: int = 300
+    respond_delay_s: int = 0         # propose containment as soon as Investigate reports
+    respond_cooldown_s: int = 300
+    respond_token_budget: int = Field(30000, gt=0)  # per case per budget_window_s
     investigate_token_budget: int = 60000
     ollama_embed_model: str = "nomic-embed-text:v1.5"
 

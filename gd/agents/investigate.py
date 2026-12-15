@@ -9,7 +9,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, ValidationError
 
-from gd import memory
+from gd import memory, queue
 from gd.agents import tools
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.tools import Evidence, Search
@@ -146,7 +146,19 @@ def investigate_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, sea
     _step(conn, case_id, job_id, "ok", alert_ids, res.model, output, res, prompt)
     audit.append(conn, "investigate", "investigate.reported", {"case_id": case_id, "verdict": note.verdict,
                                                                "model": res.model, "prompt_version": PROMPT_VERSION})
+    if note.verdict in ("suspicious", "malicious"):
+        _enqueue_respond(conn, case_id, settings)
     return output
+
+
+def _enqueue_respond(conn: psycopg.Connection, case_id: int, settings: Settings) -> None:
+    """Respond after the delay, and not sooner than its cooldown after the last run."""
+    nb = conn.execute(
+        "SELECT greatest(now() + make_interval(secs => %s), "
+        "coalesce(max(created_at), '-infinity') + make_interval(secs => %s)) AS t "
+        "FROM agent_steps WHERE case_id = %s AND agent = 'respond'",
+        (settings.respond_delay_s, settings.respond_cooldown_s, case_id)).fetchone()["t"]
+    queue.enqueue(conn, "respond", case_id, not_before=nb)
 
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):
