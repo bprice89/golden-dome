@@ -4,7 +4,9 @@ ollama_url = "http://127.0.0.1:11434"
 ollama_model = "qwen3:8b"
 group_window_s = 1800
 retriage_cooldown_s = 60
+# Triage tokens per case per hour (rolling); a case over it is retried when its hour frees up.
 case_token_budget = 30000
+budget_window_s = 3600
 # Agents whose own name is never a case subject: sensors on the VM, and the Wazuh manager itself.
 sensor_agents = ["gd-lab-vm", "wazuh.manager"]
 # Infra containers whose alerts must not glue cases together.
