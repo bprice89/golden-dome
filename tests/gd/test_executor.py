@@ -18,9 +18,11 @@ NOW = 1_800_000_000.0
 
 class FakeDocker:
     def __init__(self):
-        self.c = {"gd-dvwa": {"Id": "abc123" + "0" * 58, "nets": {"gd-attacker", "gd-dmz", "gd-internal", "bridge"}},
-                  "gd-ssh": {"Id": "def456" + "0" * 58, "nets": {"gd-internal"}}}
+        self.c = {"gd-dvwa": {"Id": "abc123" + "0" * 58, "nets": {"gd-attacker", "gd-dmz", "gd-internal", "bridge"},
+                              "paused": False},
+                  "gd-ssh": {"Id": "def456" + "0" * 58, "nets": {"gd-internal"}, "paused": False}}
         self.calls = []
+        self.fail_disconnect = set()  # networks whose next disconnect fails, like a docker daemon error
 
     def _get(self, name):
         if name not in self.c:
@@ -29,9 +31,12 @@ class FakeDocker:
 
     def inspect(self, name):
         c = self._get(name)
-        return {"Id": c["Id"], "NetworkSettings": {"Networks": {n: {} for n in c["nets"]}}}
+        return {"Id": c["Id"], "State": {"Paused": c["paused"]}, "NetworkSettings": {"Networks": {n: {} for n in c["nets"]}}}
 
     def disconnect(self, net, name):
+        if net in self.fail_disconnect:
+            self.fail_disconnect.discard(net)
+            raise ex.DockerError(f"failed to disconnect {name} from {net}")
         self._get(name)["nets"].discard(net)
         self.calls.append(("disconnect", net, name))
 
@@ -39,12 +44,18 @@ class FakeDocker:
         self._get(name)["nets"].add(net)
         self.calls.append(("connect", net, name))
 
-    def pause(self, name):
-        self._get(name)
+    def pause(self, name):  # real docker refuses to pause a paused container
+        c = self._get(name)
+        if c["paused"]:
+            raise ex.DockerError(f"container {name} is already paused")
+        c["paused"] = True
         self.calls.append(("pause", name))
 
     def unpause(self, name):
-        self._get(name)
+        c = self._get(name)
+        if not c["paused"]:
+            raise ex.DockerError(f"container {name} is not paused")
+        c["paused"] = False
         self.calls.append(("unpause", name))
 
 
@@ -118,9 +129,11 @@ def test_isolate_records_and_undo_restores_networks(box):
 
 
 def test_undo_isolate_idempotent_and_only_lab_networks(box):
+    box.send(req())
+    box.send(req(op="undo"))
+    before = list(box.docker.calls)
     code, out = box.send(req(op="undo", params={"networks": ["gd-dmz", "gd-wazuh", "host"]}))
-    assert code == 200 and out["result"]["reconnected"] == []
-    assert not [c for c in box.docker.calls if c[0] == "connect"]
+    assert code == 200 and out["result"]["reconnected"] == [] and box.docker.calls == before
 
 
 def test_undo_missing_container_404(box):
@@ -174,3 +187,35 @@ def test_bad_json_400(box):
 def test_lists_match_gate():
     from gd.actions import policy
     assert ex.LAB_CONTAINERS == policy.LAB_CONTAINERS and ex.LAB_SUBNETS == policy.LAB_SUBNETS
+
+
+def test_partial_isolate_failure_reports_what_changed_and_retry_completes(box):
+    box.docker.fail_disconnect = {"gd-dmz"}
+    code, out = box.send(req())
+    assert code == 500 and not out["ok"] and out["result"]["networks"] == ["gd-attacker"]
+    code, out = box.send(req())  # Retry
+    assert code == 200 and out["result"]["networks"] == ["gd-attacker", "gd-dmz", "gd-internal"]
+    assert box.send(req(op="undo"))[0] == 200  # no params: the executor remembers what it changed
+    assert box.docker.c["gd-dvwa"]["nets"] == {"bridge", "gd-attacker", "gd-dmz", "gd-internal"}
+
+
+def test_retry_after_lost_response_keeps_networks(box):
+    assert box.send(req())[0] == 200  # executed, but the client never saw the answer
+    code, out = box.send(req())
+    assert code == 200 and out["result"]["networks"] == ["gd-attacker", "gd-dmz", "gd-internal"]
+
+
+def test_undo_reconnects_only_what_it_disconnected(box):
+    box.send(req())
+    box.send(req(op="undo", params={"networks": ["gd-attacker", "gd-dmz", "gd-internal"]}))
+    box.docker.c["gd-ssh"]["nets"] = {"gd-internal"}
+    code, out = box.send(req(target="gd-ssh", op="undo", aid=99, params={"networks": ["gd-attacker"]}))
+    assert code == 200 and box.docker.c["gd-ssh"]["nets"] == {"gd-internal"}  # never isolated: nothing added
+
+
+def test_pause_and_unpause_are_idempotent(box):
+    assert box.send(req(kind="pause_container"))[0] == 200
+    assert box.send(req(kind="pause_container"))[0] == 200  # retry: already paused is success
+    assert box.send(req(kind="pause_container", op="undo"))[0] == 200
+    assert box.send(req(kind="pause_container", op="undo"))[0] == 200  # already running is success
+    assert box.docker.calls == [("pause", "gd-dvwa"), ("unpause", "gd-dvwa")]

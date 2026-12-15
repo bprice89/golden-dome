@@ -54,4 +54,5 @@ def send(settings: Settings, action: dict, op: str, key: bytes | None = None, po
     if status == 200 and isinstance(out, dict) and out.get("ok"):
         return True, out.get("result") or {}
     err = out.get("error") if isinstance(out, dict) else None
-    return False, {"error": err or f"executor answered {status}"}
+    partial = out.get("result") if isinstance(out, dict) and isinstance(out.get("result"), dict) else {}
+    return False, {"error": err or f"executor answered {status}", **partial}  # partial: what it did change

@@ -123,3 +123,16 @@ def test_kill_needs_pid_the_sensors_saw(conn, settings):
     respond_case(conn, c, FakeLLM(plan(prop(ids, kind="kill_process", pid=4242),
                                        prop(ids, kind="kill_process", pid=777))), settings)
     assert [a["status"] for a in _actions(conn)] == ["proposed", "rejected_by_policy"]
+
+
+def test_prompt_respects_max_prompt_chars(conn, settings):
+    big = "A" * 1900
+    ids = ingest_findings(conn, [(falco("gd-dvwa", i * 0.1, message=big), {}) for i in range(20)], settings)
+    c = case_of(conn, ids[0])
+    conn.execute("INSERT INTO agent_steps (case_id, agent, status, output) VALUES (%s, 'investigate', 'ok', %s)",
+                 (c, Jsonb({"note": {"verdict": "malicious", "summary": "s", "techniques": []}, "timeline": []})))
+    llm = FakeLLM(plan(prop(ids[-1:])))
+    s = settings.model_copy(update={"max_prompt_chars": 8000})
+    respond_case(conn, c, llm, s)
+    user = llm.calls[0][1]
+    assert len(user) <= 8000 and f"alert:{ids[-1]}" in user and f'"alert:{ids[0]}"' not in user  # newest kept

@@ -13,6 +13,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
@@ -38,6 +39,47 @@ class Refused(Exception):
 
 class DockerError(Exception):
     pass
+
+
+class PartialFailure(Exception):
+    """An action failed after changing part of the lab; `result` says what it changed (for Undo)."""
+
+    def __init__(self, msg: str, result: dict):
+        super().__init__(msg)
+        self.result = result
+
+
+class MemoryState:
+    """What each action changed, by action id. Tests use this; the server uses FileState."""
+
+    def __init__(self):
+        self.d: dict[str, dict] = {}
+
+    def get(self, aid: int) -> dict | None:
+        return self.d.get(str(aid))
+
+    def put(self, aid: int, v: dict) -> None:
+        self.d[str(aid)] = v
+
+
+class FileState(MemoryState):
+    """Same, kept in a JSON file so a restart can still undo what an earlier run changed."""
+
+    def __init__(self, path: str):
+        super().__init__()
+        self.path = path
+        try:
+            with open(path) as f:
+                self.d = json.load(f)
+        except (OSError, ValueError):
+            self.d = {}
+
+    def put(self, aid: int, v: dict) -> None:
+        super().put(aid, v)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.d, f)
+        os.replace(tmp, self.path)
 
 
 class _UnixConn(http.client.HTTPConnection):
@@ -102,10 +144,12 @@ def _lab_ip(ip) -> str:
 
 
 class Executor:
-    def __init__(self, docker, run_cmd, read_cgroup, kill, key: bytes, now=time.time):
+    def __init__(self, docker, run_cmd, read_cgroup, kill, key: bytes, now=time.time, state=None):
         self.docker, self.run_cmd, self.read_cgroup, self.kill = docker, run_cmd, read_cgroup, kill
         self.key, self.now = key, now
+        self.state = state if state is not None else MemoryState()
         self.nonces: dict[str, float] = {}
+        self.lock = threading.Lock()  # one action at a time: nonce bookkeeping and lab changes don't interleave
 
     def handle(self, body: bytes, signature: str) -> tuple[int, dict]:
         want = hmac.new(self.key, body, hashlib.sha256).hexdigest()
@@ -115,7 +159,10 @@ class Executor:
             req = json.loads(body)
             if not isinstance(req, dict):
                 raise ValueError
-            return 200, {"ok": True, "result": self._run(req)}
+            with self.lock:
+                return 200, {"ok": True, "result": self._run(req)}
+        except PartialFailure as e:
+            return 500, {"ok": False, "error": str(e), "result": e.result}
         except (ValueError, Refused) as e:
             return 400, {"ok": False, "error": str(e) or "bad request"}
         except NotFound as e:
@@ -151,25 +198,39 @@ class Executor:
         return set(self.docker.inspect(target)["NetworkSettings"]["Networks"]) & set(LAB_SUBNETS)
 
     def _do_isolate_container(self, target, params, aid):
-        nets = sorted(self._lab_nets(target))
-        for n in nets:
-            self.docker.disconnect(n, target)
-        return {"networks": nets}
+        # Retry-safe: networks cut by an earlier (failed or unanswered) attempt stay on the record.
+        done = set((self.state.get(aid) or {}).get("networks") or [])
+        try:
+            for n in sorted(self._lab_nets(target)):
+                self.docker.disconnect(n, target)
+                done.add(n)
+        except Exception as e:
+            self.state.put(aid, {"target": target, "networks": sorted(done)})
+            raise PartialFailure(f"{type(e).__name__}: {e}", {"networks": sorted(done)})
+        self.state.put(aid, {"target": target, "networks": sorted(done)})
+        return {"networks": sorted(done)}
 
     def _undo_isolate_container(self, target, params, aid):
-        want = [n for n in params.get("networks") or [] if n in LAB_SUBNETS]
+        # Reconnect only what this executor recorded disconnecting for this action, never what the request says.
+        rec = self.state.get(aid) or {}
+        want = [n for n in rec.get("networks") or [] if n in LAB_SUBNETS] if rec.get("target") == target else []
         have = self._lab_nets(target)
         todo = [n for n in want if n not in have]
         for n in todo:
             self.docker.connect(n, target)
         return {"reconnected": todo}
 
+    def _paused(self, target: str) -> bool:
+        return bool((self.docker.inspect(target).get("State") or {}).get("Paused"))
+
     def _do_pause_container(self, target, params, aid):
-        self.docker.pause(target)
+        if not self._paused(target):  # already paused (a retry) counts as done
+            self.docker.pause(target)
         return {}
 
     def _undo_pause_container(self, target, params, aid):
-        self.docker.unpause(target)
+        if self._paused(target):  # already running (e.g. after a restart) counts as done
+            self.docker.unpause(target)
         return {}
 
     def _rules(self, ip: str, aid: int) -> list[list[str]]:
@@ -254,7 +315,8 @@ def main() -> None:
     key = open(os.environ.get("GD_EXECUTOR_KEY_FILE", "/run/gd-executor/key"), "rb").read().strip()
     if len(key) < 32:
         sys.exit("executor key missing or shorter than 32 bytes")
-    serve(Executor(Docker(), _run_cmd, _read_cgroup, _kill, key))
+    state = FileState(os.environ.get("GD_EXECUTOR_STATE", "/var/lib/gd-executor/state.json"))
+    serve(Executor(Docker(), _run_cmd, _read_cgroup, _kill, key, state=state))
 
 
 if __name__ == "__main__":

@@ -82,3 +82,14 @@ def test_settings_never_carry_the_key(monkeypatch):
 
 
 assert ex  # imported module is the real executor
+
+
+def test_partial_failure_keeps_what_changed(settings):
+    def post(url, data, headers, timeout):
+        return 500, {"ok": False, "error": "DockerError: boom", "result": {"networks": ["gd-attacker"]}}
+    ok, res = client.send(settings, _row(), "do", key=KEY, post=post)
+    assert not ok and res == {"error": "DockerError: boom", "networks": ["gd-attacker"]}
+
+
+def test_client_waits_longer_than_the_executor_can_take(settings):
+    assert settings.executor_timeout_s >= 40  # 3 docker calls x 10 s each, plus slack

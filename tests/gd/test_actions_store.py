@@ -124,3 +124,22 @@ def test_record_ignores_actions_not_approved(conn, settings):
     a = store.add(conn, _case(conn, settings), _p(), "agent", None, actor="r")
     assert store.record(conn, a, True, {}, actor="x") is False
     assert _status(conn, a) == "proposed" and "action.executed" not in _audits(conn)
+
+
+def test_failed_action_can_be_undone(conn, settings):
+    # a half-done isolate (some networks cut) must be restorable, not only retried
+    a = store.add(conn, _case(conn, settings), _p(), "agent", None, actor="r")
+    store.approve(conn, a, actor="x")
+    store.record(conn, a, False, {"error": "boom", "networks": ["gd-attacker"]}, actor="x")
+    assert store.begin_undo(conn, a, actor="x")["result"]["networks"] == ["gd-attacker"]
+    store.record_undo(conn, a, True, {"reconnected": ["gd-attacker"]}, actor="x")
+    assert _status(conn, a) == "undone"
+
+
+def test_failed_undo_is_kept_on_the_row(conn, settings):
+    a = store.add(conn, _case(conn, settings), _p(), "agent", None, actor="r")
+    store.approve(conn, a, actor="x")
+    store.record(conn, a, True, {"networks": ["gd-dmz"]}, actor="x")
+    store.record_undo(conn, a, False, {"error": "no such container"}, actor="x")
+    r = conn.execute("SELECT status, result FROM actions WHERE id = %s", (a,)).fetchone()
+    assert r["status"] == "executed" and r["result"]["undo_error"] == "no such container"

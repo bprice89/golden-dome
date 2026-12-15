@@ -35,7 +35,9 @@ def _step(conn, case_id, job_id, status, alert_ids, model, output=None, res: LLM
          res.input_tokens if res else 0, res.output_tokens if res else 0, prompt))
 
 
-def _prompt(case_id: int, investigation: dict, alerts: list[dict], nonce: str) -> tuple[str, set[str]]:
+def _prompt(case_id: int, investigation: dict, alerts: list[dict], nonce: str,
+            max_chars: int) -> tuple[str, set[str]]:
+    """Investigation block plus the newest alerts that fit in max_chars (oldest dropped first)."""
     note = investigation.get("note") or {}
     blocks = [render_evidence_block("event:investigation", {
         "verdict": note.get("verdict"), "summary": note.get("summary"),
@@ -43,15 +45,20 @@ def _prompt(case_id: int, investigation: dict, alerts: list[dict], nonce: str) -
         "timeline": [f"{e.get('time')} {e.get('label')}" for e in (investigation.get("timeline") or [])[:20]],
     }, nonce=nonce)]
     shown = {"event:investigation"}
-    for a in alerts:
+    head = f"Case {case_id}. Evidence blocks in this request carry nonce=\"{nonce}\".\n"
+    size, kept = len(head) + len(blocks[0]) + 1, []
+    for a in reversed(alerts):  # newest first, so the cap drops the oldest
         f, eid = a["finding"] or {}, f"alert:{a['id']}"
-        blocks.append(render_evidence_block(eid, {
+        b = render_evidence_block(eid, {
             "time": a["time"].isoformat(), "rule": f"{a['rule_id']} {a['title']}", "container": f.get("container"),
             "pid": f.get("pid"), "vpid": f.get("vpid"), "src_ip": f.get("src_ip"), "dst_ip": f.get("dst_ip"),
-            "message": f.get("message", ""), "injection_flags": a["injection_flags"]}, nonce=nonce))
+            "message": f.get("message", ""), "injection_flags": a["injection_flags"]}, nonce=nonce)
+        if kept and size + len(b) + 1 > max_chars:
+            break
+        kept.append(b)
+        size += len(b) + 1
         shown.add(eid)
-    head = f"Case {case_id}. Evidence blocks in this request carry nonce=\"{nonce}\".\n"
-    return head + "\n".join(blocks), shown
+    return head + "\n".join(blocks + kept[::-1]), shown
 
 
 def respond_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings: Settings,
@@ -78,7 +85,7 @@ def respond_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, setting
         budget.defer(conn, "respond", case_id, retry_at)
         return None
 
-    prompt, shown = _prompt(case_id, inv["output"], alerts, secrets.token_hex(12))
+    prompt, shown = _prompt(case_id, inv["output"], alerts, secrets.token_hex(12), settings.max_prompt_chars)
     res = llm.complete_json(SYSTEM, prompt, ResponsePlan.model_json_schema())
     try:
         out = ResponsePlan.model_validate(res.data)

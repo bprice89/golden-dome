@@ -70,17 +70,21 @@ def record(conn: psycopg.Connection, action_id: int, ok: bool, result: dict, act
 
 
 def begin_undo(conn: psycopg.Connection, action_id: int, actor: str) -> dict | None:
-    """The executed, reversible action to undo (its result says what to restore); None otherwise."""
+    """The reversible action to undo; None otherwise. A failed one may have changed part of the lab."""
     return conn.execute(
-        "SELECT * FROM actions WHERE id = %s AND status = 'executed' AND kind = ANY(%s) FOR UPDATE",
+        "SELECT * FROM actions WHERE id = %s AND status IN ('executed', 'failed') AND kind = ANY(%s) FOR UPDATE",
         (action_id, list(REVERSIBLE))).fetchone()
 
 
 def record_undo(conn: psycopg.Connection, action_id: int, ok: bool, result: dict, actor: str) -> None:
-    """executed -> undone on success (undo result kept under result.undo); a failed undo leaves it executed."""
+    """executed/failed -> undone on success (undo result under result.undo). A failed undo keeps the status and
+    stores its error as result.undo_error, so the drawer can show why."""
     if ok:
         conn.execute("UPDATE actions SET status = 'undone', result = coalesce(result, '{}') || %s "
-                     "WHERE id = %s AND status = 'executed'", (Jsonb({"undo": result}), action_id))
+                     "WHERE id = %s AND status IN ('executed', 'failed')", (Jsonb({"undo": result}), action_id))
+    else:
+        conn.execute("UPDATE actions SET result = coalesce(result, '{}') || %s WHERE id = %s",
+                     (Jsonb({"undo_error": result.get("error", "undo failed")}), action_id))
     audit.append(conn, actor, "action.undone" if ok else "action.undo_failed", {"action_id": action_id, **result})
 
 

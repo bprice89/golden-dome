@@ -313,7 +313,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             await run_in_threadpool(_write, action_store.record_undo, aid, ok, result)
         except Exception as e:
             return _error(e)
-        return _json({"status": "undone" if ok else "executed", "result": result})
+        return _json({"status": "undone" if ok else row["status"], "result": result})
 
     routes = [scoreboard, coverage, nodes, stream, cases, case, step_prompt, paths,
               Route("/api/action/{action_id:int}/approve", approve, methods=["POST"]),

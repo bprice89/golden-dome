@@ -528,8 +528,9 @@ function actionsSection(d) {
         return note ? { note } : null;
       }));
     }
-    if (a.status === "executed" && a.kind !== "kill_process") btns.push(actionButton("Undo", "undo", `/api/action/${a.id}/undo`, {}, `Undo: ${what}?`));
-    const err = a.result && a.result.error ? el("div", { class: "act-err" }, a.result.error) : null;
+    if ((a.status === "executed" || a.status === "failed") && a.kind !== "kill_process") btns.push(actionButton("Undo", "undo", `/api/action/${a.id}/undo`, {}, `Undo: ${what}?`));
+    const errText = a.result && (a.result.undo_error ? `Undo failed: ${a.result.undo_error}` : a.result.error);
+    const err = errText ? el("div", { class: "act-err" }, errText) : null;
     return el("div", { class: `act act-${a.status}` },
       el("div", { class: "act-head" }, el("b", {}, what), el("span", { class: `tag st-${a.status}` }, a.status.replace(/_/g, " ")),
         a.kind === "kill_process" ? el("span", { class: "flag" }, "irreversible") : null,
