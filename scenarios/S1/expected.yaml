@@ -73,11 +73,11 @@ steps:
     technique: T1021.004
     host: gd-ssh
     expect_any:
-      # ssh-box's own Wazuh agent (gd-ssh) raises the sshd success alert. Pinning the
-      # source IP (gd-dvwa's gd-internal address) in the matched text rules out any
-      # other host's ssh success landing in this step's window.
+      # The VM agent tails ssh-box's auth.log (no agent inside the box) and raises the
+      # sshd success alert. Pinning the source IP (gd-dvwa's gd-internal address) in the
+      # matched text rules out any other host's ssh success landing in this step's window.
       - index: alerts
-        agent_name: gd-ssh
+        location_contains: gd-hosts/gd-ssh
         text_contains: "Accepted password for labuser from {dvwa_ip}"
 
   - name: collection_redis

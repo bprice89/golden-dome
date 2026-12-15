@@ -137,7 +137,7 @@ h5 { margin: 0 0 8px; font-size: 11px; letter-spacing: .12em; text-transform: up
 .tag.malicious { background: var(--red); color: #fff; box-shadow: 0 0 10px var(--red); }
 .tag.suspicious { background: var(--amber); color: #1a1200; }
 .tag.benign { background: var(--green); color: #022; }
-.tag.unknown, .tag.pending { background: transparent; color: var(--dim); border: 1px solid var(--dim); }
+.tag.unknown, .tag.pending, .tag.closed { background: transparent; color: var(--dim); border: 1px solid var(--dim); }
 .tag.ok { background: rgba(52, 211, 153, .15); color: var(--green); border: 1px solid rgba(52, 211, 153, .5); }
 .tag.rejected { background: #6b7280; color: #fff; }
 .tag.budget_exceeded { background: rgba(251, 191, 36, .15); color: var(--amber); border: 1px solid var(--amber); }

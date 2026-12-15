@@ -105,8 +105,10 @@ executor, which accepts only a fixed action schema.
 - **Attackers**: Kali container (manual), MITRE Caldera (scripted). ARTEX later,
   same network rules.
 - **Sensors**:
-  - Wazuh agent in each long-lived target that behaves like a server (SSH box,
-    CVE app) and on the VM itself.
+  - Wazuh agent on the VM only. Lab boxes write their own logs to a
+    bind-mounted `/var/log/gd-hosts/<asset>/` that the VM agent tails; the
+    directory names the asset (changed 2026-12-15: an agent inside the SSH box
+    made its own checks look like an attack on it all day).
   - Falco (modern eBPF) on the VM: container runtime events.
   - Zeek + Suricata on the lab bridges: connection logs, DNS/HTTP, IDS alerts.
   - auditd on the VM (my call): `execve` and key file/network syscalls for
@@ -119,11 +121,12 @@ executor, which accepts only a fixed action schema.
   Alerts drive cases; archives back `search_events`, `get_process_tree`,
   `get_network_flows`, and replay recordings. Budget: archives retention 7
   days, ~40 GB VM disk.
-- **Management path** (my call): Wazuh manager attached to each lab network
-  so agents can report; it does not route between networks, so the only
-  DMZ→internal path is the intended pivot. A compromised target can reach the
-  manager's agent port, as in real companies; log tampering via that path is
-  in scope for the M7 red-team phase, not prevented in v1.
+- **Management path**: since 2026-12-15 the Wazuh manager is on `gd-wazuh`
+  only; the single agent (on the VM) reports through loopback-published
+  ports. No lab box can reach the manager, so a compromised target can't
+  enroll a fake agent or forge sensor events (authd has no password, so
+  network reach was the only gate). Earlier it sat on `gd-internal` for the
+  SSH box's own agent.
 
 ### 7.2 Golden Dome (macOS host, Docker Compose)
 
@@ -231,6 +234,56 @@ Two layers (my call):
 - Secrets in a local `.env` (gitignored).
 - Scope note: only lab targets and the attacker are air-gapped; the Wazuh manager keeps internet egress (vuln-detection feeds) via `gd-wazuh`.
 - Every tool call and action logged to the hash-chained `audit_log`.
+
+## 11a. Sensor noise and exceptions
+
+Lab rules (`lab/sensors/falco/gd_rules.yaml`), added 2026-12-15 after startup
+and Wazuh's own checks lit the board as "under attack":
+
+- **Wazuh self-activity**: shells and sensitive-file reads by Wazuh's own
+  binaries, matched on exact path (`/var/ossec/bin/wazuh-{modulesd,syscheckd,
+  logcollector}`), launched with no arguments (a second copy with `-c
+  other.conf` doesn't match), and place (manager image or the VM host), never
+  on process name. Cost: an attacker controlling the real Wazuh daemons (or
+  starting a bare copy with LD_PRELOAD, which needs code execution in the
+  manager or VM root) goes unseen there.
+- **Container startup**: a container's PID 1 (containers can't create a PID
+  namespace, so it can't be faked), tini's child in the first 60 s after the
+  container starts, and the manager's s6 init scripts (under s6-supervise or
+  execline's `foreground`), also first 60 s only. Keyed on time because
+  ancestry alone is spoofable: a double-forked orphan is reparented to PID 1,
+  and an orphaned s6-supervise is adopted by the real s6-svscan. Costs: a
+  malicious image's entrypoint isn't flagged; anyone already in a container
+  during its first 60 s gets the same pass; a couple of infra alerts when the
+  manager stops or a service restarts.
+- **Watch the watchers** (`gd_security_tool_tampered`, critical): writes,
+  renames (source or target, including parent dirs), deletes and hard/soft
+  links on Wazuh/Falco/Suricata/auditd/Zeek binaries, libraries, rules,
+  config, service units and `ld.so.preload`. Exceptions: Wazuh syncing its
+  own `etc/shared`, and the manager image copying its mounted config at start
+  (exact command, first 60 s). Provisioning fires it, since those are real
+  changes; sensor packages (incl. auditd) are apt-held so upgrades don't. It is
+  a tripwire, not a wall: root on the VM can reach the same files another way
+  (`/proc/*/root`, Docker volume dirs, bind mounts) or stop Falco. The lab's
+  threat is an attacker in a container; VM root is the operator.
+- **Not suppressed**: audit-config changes and promiscuous mode from sensor
+  setup. Audit tampering is a classic evasion signal.
+- **Closing noise**: `gd close <id> --reason` (audited) closes a case; new
+  alerts then open a fresh one.
+
+Production target (not built):
+
+- Exceptions keyed on image digest + exact binary path + parent chain, with
+  read-only root filesystems and signed images so a binary can't be swapped.
+- Agents run per node, never inside app containers.
+- Distroless app images (no shell), so any container shell is a real alert and
+  the startup exception goes away.
+- Exceptions downgrade and label, never drop: the raw event stays searchable.
+- Expected changes (deploys, sensor config) come from a known automation
+  identity with a change record and auto-close on match; anything else alerts
+  at full priority. No "ignore N minutes after startup" windows.
+- Suppression rules are human-written and reviewed like code; an LLM verdict
+  never turns detection off.
 
 ## 12. Adapting to a cloud-native Kubernetes company (analysis only)
 

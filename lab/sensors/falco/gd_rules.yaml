@@ -1,9 +1,139 @@
+# Golden Dome lab rules. Exceptions are narrow on purpose: exact binary paths plus where they run,
+# never a process name (anyone can name a process "wazuh-modulesd"). Production target: design doc 11a.
+
+- list: gd_wazuh_bins
+  items: [/var/ossec/bin/wazuh-modulesd, /var/ossec/bin/wazuh-syscheckd, /var/ossec/bin/wazuh-logcollector]
+
+# Wazuh's own checks (SCA, syscheck, inventory) run shells and read /etc/shadow, /etc/pam.d/* every few
+# minutes. Only in the manager image or on the VM itself (the lab's agent). Cost: an attacker who controls
+# Wazuh itself goes unseen here; gd_security_tool_tampered watches its binaries and config.
+- macro: gd_wazuh_place
+  condition: (container.image.repository = "wazuh/wazuh-manager" or container.id = host)
+
+# Launched bare (no arguments): a second copy started with `-c /tmp/evil.conf` doesn't match. A bare copy
+# with LD_PRELOAD would; that needs code execution in the manager or root on the VM (design doc 11a). Falco's
+# cmdline starts with the 15-char process name, hence "wazuh-logcollec".
+- list: gd_wazuh_bare_cmdlines
+  items: [wazuh-modulesd, wazuh-syscheckd, wazuh-logcollec]
+
+- macro: gd_wazuh_self
+  condition: (proc.exepath in (gd_wazuh_bins) and proc.args = "" and gd_wazuh_place)
+
+- macro: gd_wazuh_child
+  condition: >-
+    (proc.aexepath[1] in (gd_wazuh_bins) and proc.acmdline[1] in (gd_wazuh_bare_cmdlines) and gd_wazuh_place)
+
+# Container startup. Keyed on the first 60 s after the container started, because "child of PID 1" alone
+# is spoofable: a double-forked orphan is reparented to PID 1 before it execs.
+- macro: gd_container_starting
+  condition: (container.duration < 60000000000)
+
+# PID 1 itself (e.g. docker-entrypoint.sh). Containers can't make a new PID namespace (Docker's seccomp
+# blocks unshare), so nothing else is PID 1. Cost: a malicious image's entrypoint isn't flagged.
+# tini's child (the ssh box's /entrypoint.sh) only while starting.
+- macro: gd_container_init
+  condition: >-
+    (proc.vpid = 1
+     or (gd_container_starting and proc.pvpid = 1 and proc.aexepath[1] = /usr/bin/tini))
+
+# The manager image's init (s6) runs its startup and service scripts under s6-supervise and execline's
+# `foreground`, only while starting (first 60 s). Not later: an orphaned s6-supervise (e.g. via execline's
+# `background`) is adopted by the real PID-1 svscan, so ancestry alone proves nothing. Cost: a couple of
+# alerts when the manager stops or a service restarts (infra, never on the board).
+- macro: gd_manager_s6
+  condition: >-
+    (container.image.repository = "wazuh/wazuh-manager" and gd_container_starting
+     and proc.aexepath[1] in (/usr/bin/s6-supervise, /usr/bin/foreground))
+
 # Default rules only flag shells with a tty; agents and scripts exec without one.
 - rule: gd_shell_in_container
   desc: A shell process was spawned in a container, with or without a tty.
-  condition: spawned_process and container and shell_procs
+  condition: >-
+    spawned_process and container and shell_procs
+    and not gd_container_init and not gd_manager_s6 and not gd_wazuh_child
   output: >-
     Shell spawned in container (user=%user.name container=%container.name
     image=%container.image.repository cmdline=%proc.cmdline parent=%proc.pname)
   priority: WARNING
   tags: [gd, container, shell]
+
+- macro: user_known_read_sensitive_files_activities
+  condition: (gd_wazuh_self)
+  override:
+    condition: replace
+
+# Watch the watchers: any change to the sensors' programs, rules, config or service units. Changing those
+# is how you'd blind or hijack them. A tripwire, not a wall: root on the VM can reach the same files by
+# another path (/proc/*/root, docker volume dirs, bind mounts) or just stop Falco. The lab's threat is an
+# attacker inside a container; VM root is the operator. Provisioning (make sensors-up / wazuh-up) fires it too: those are real
+# changes. Prod: expected only from a known automation identity with a change record.
+- list: gd_watched_dirs
+  items: [/var/ossec/bin, /var/ossec/lib, /var/ossec/ruleset, /var/ossec/active-response/bin,
+          /var/ossec/etc/rules, /var/ossec/etc/decoders, /var/ossec/etc/shared,
+          /etc/falco, /usr/share/falco, /etc/suricata, /etc/audit, /opt/zeek/bin, /opt/zeek/etc,
+          /opt/zeek/share/zeek/site, /etc/services.d, /etc/cont-init.d,
+          /etc/systemd/system/falco-modern-bpf.service.d, /etc/systemd/system/wazuh-agent.service.d,
+          /etc/systemd/system/suricata.service.d, /etc/systemd/system/auditd.service.d]
+
+- list: gd_watched_files
+  items: [/var/ossec/etc/ossec.conf, /var/ossec/etc/local_internal_options.conf,
+          /var/ossec/etc/internal_options.conf, /usr/bin/falco, /usr/bin/suricata, /sbin/auditd,
+          /sbin/auditctl, /usr/sbin/auditd, /usr/sbin/auditctl, /etc/systemd/system/gd-zeek.service,
+          /usr/local/sbin/gd-zeek-supervise, /usr/local/sbin/gd-wait-bridges, /etc/ld.so.preload,
+          /etc/systemd/system/falco-modern-bpf.service, /etc/systemd/system/wazuh-agent.service,
+          /etc/systemd/system/suricata.service, /etc/systemd/system/auditd.service,
+          /usr/lib/systemd/system/falco-modern-bpf.service, /usr/lib/systemd/system/wazuh-agent.service,
+          /usr/lib/systemd/system/suricata.service, /usr/lib/systemd/system/auditd.service,
+          /run/systemd/system/falco-modern-bpf.service, /run/systemd/system/wazuh-agent.service,
+          /run/systemd/system/suricata.service, /run/systemd/system/auditd.service]
+
+# Renaming a parent moves everything watched under it.
+- list: gd_watched_parents
+  items: [/var/ossec, /var/ossec/etc, /etc/falco, /etc/suricata, /etc/audit, /opt/zeek, /opt/zeek/etc,
+          /opt/zeek/share/zeek, /usr/share/falco, /etc/systemd/system]
+
+- macro: gd_watched_path_name
+  condition: (fs.path.name pmatch (gd_watched_dirs) or fs.path.name in (gd_watched_files))
+
+- macro: gd_watched_path_source
+  condition: >-
+    (fs.path.source pmatch (gd_watched_dirs) or fs.path.source in (gd_watched_files)
+     or fs.path.source in (gd_watched_parents))
+
+- macro: gd_watched_path_target
+  condition: (fs.path.target pmatch (gd_watched_dirs) or fs.path.target in (gd_watched_files))
+
+- macro: gd_watched_write
+  condition: (open_write and (fd.name pmatch (gd_watched_dirs) or fd.name in (gd_watched_files)))
+
+# Move, delete, or link onto/from a watched path (a hard or soft link is a second way to write it).
+- macro: gd_watched_move
+  condition: >-
+    (evt.type in (rename, renameat, renameat2, unlink, unlinkat, link, linkat, symlink, symlinkat)
+     and (gd_watched_path_name or gd_watched_path_source or gd_watched_path_target))
+
+# Wazuh syncs the manager's shared agent config into etc/shared on its own (write, rename or delete).
+- macro: gd_wazuh_shared_sync
+  condition: >-
+    ((fd.name pmatch (/var/ossec/etc/shared) or fs.path.name pmatch (/var/ossec/etc/shared)
+      or fs.path.target pmatch (/var/ossec/etc/shared))
+     and proc.exepath in (/var/ossec/bin/wazuh-agentd, /var/ossec/bin/wazuh-remoted)
+     and proc.args = "" and gd_wazuh_place
+     and not (fs.path.source exists and not fs.path.source pmatch (/var/ossec/etc/shared)))
+
+# The manager image copies its mounted config into /var/ossec at start (exact command, first 60 s).
+- macro: gd_manager_config_copy
+  condition: >-
+    (container.image.repository = "wazuh/wazuh-manager" and gd_container_starting
+     and proc.exepath = /usr/bin/coreutils
+     and proc.cmdline = "cp --coreutils-prog-shebang=cp /usr/bin/cp --verbose -r /wazuh-config-mount/etc /var/ossec")
+
+- rule: gd_security_tool_tampered
+  desc: A sensor's binary, rules, config or service unit (Wazuh, Falco, Suricata, auditd, Zeek) was changed.
+  condition: (gd_watched_write or gd_watched_move) and not gd_wazuh_shared_sync and not gd_manager_config_copy
+  output: >-
+    Security tool file changed (file=%fd.name path=%fs.path.name source=%fs.path.source
+    target=%fs.path.target evt=%evt.type user=%user.name proc=%proc.exepath cmdline=%proc.cmdline
+    container=%container.name)
+  priority: CRITICAL
+  tags: [gd, tamper, defense_evasion]

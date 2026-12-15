@@ -75,18 +75,19 @@ def test_no_lab_container_on_wazuh_network():
 
 
 def test_manager_does_not_route():
-    # Manager is on internal + wazuh only: not reachable from attacker/dmz, and it must not forward.
-    assert set(_nets(MANAGER)) == {"gd-wazuh", "gd-internal"}
+    # Manager is on gd-wazuh only: no lab box reaches it (none has an agent), and it must not forward.
+    assert set(_nets(MANAGER)) == {"gd-wazuh"}
     mns = f"sudo nsenter -t {_pid(MANAGER)} -n"
     assert vm(f"{mns} cat /proc/sys/net/ipv4/ip_forward").stdout.strip() == "0"
     assert vm(f"{mns} cat /proc/sys/net/ipv6/conf/all/forwarding").stdout.strip() == "0"
-    mgr_ip = _nets(MANAGER)["gd-internal"]
-    for c in ("gd-kali", "gd-juice", "gd-cve", "gd-dvwa-db"):
-        r = _probe(c, mgr_ip, 55000)
-        # nc -z exit 1 = connect failed; 126/127 would mean the probe did not run.
-        assert r.returncode == 1, f"{c} reached manager rc={r.returncode} {r.stderr}"
-    # Control: a legitimate gd-internal host does reach the manager, so rc 1 above is isolation.
-    assert _probe("gd-ssh", mgr_ip, 55000).returncode == 0
+    mgr_ip = _nets(MANAGER)["gd-wazuh"]
+    for c in ("gd-kali", "gd-juice", "gd-cve", "gd-dvwa-db", "gd-ssh"):
+        for port in (1514, 1515, 55000):
+            r = _probe(c, mgr_ip, port)
+            # nc -z exit 1 = connect failed; 126/127 would mean the probe did not run.
+            assert r.returncode == 1, f"{c} reached manager:{port} rc={r.returncode} {r.stderr}"
+    # Control: the VM agent's path (published loopback port) works, so rc 1 above is isolation.
+    assert vm("nc -z -w 3 127.0.0.1 1514", check=False).returncode == 0
 
 
 @pytest.mark.parametrize("user,pw", [

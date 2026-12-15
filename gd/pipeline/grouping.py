@@ -7,11 +7,11 @@ from gd import queue
 from gd.config import Settings
 from gd.store import audit
 
-_LOCK = 4243  # one grouping decision at a time, so two alerts can't open twin cases
+LOCK = 4243  # one grouping decision at a time, so two alerts can't open twin cases
 
 
 def assign_case(conn: psycopg.Connection, alert_id: int, settings: Settings) -> int:
-    conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
     a = conn.execute("SELECT time, severity_id, title, finding->>'observer' AS observer FROM alerts WHERE id = %s",
                      (alert_id,)).fetchone()
     entity_ids = [r["entity_id"] for r in conn.execute(

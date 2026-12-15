@@ -37,7 +37,7 @@ WAZUH_MANAGER=127.0.0.1 WAZUH_AGENT_NAME=gd-lab-vm \
   apt-get install -y "wazuh-agent=${WAZUH_AGENT_APT_VERSION}"
 apt-get install -y --no-install-recommends "falco=${FALCO_APT_VERSION}" \
   "suricata=${SURICATA_APT_VERSION}" "zeek=${ZEEK_APT_VERSION}"
-apt-mark hold wazuh-agent falco suricata zeek
+apt-mark hold wazuh-agent falco suricata zeek auditd audispd-plugins  # upgrades would rewrite watched binaries
 
 # Copy a config into place; set CHANGED=1 when the content differs. Args: src dst [mode].
 CHANGED=0
@@ -117,6 +117,8 @@ systemctl enable auditd
 
 # Wazuh agent: config tails the four sensor logs; enrolls as gd-lab-vm on first start.
 CHANGED=0
+# Lab boxes write their own logs here (bind mounts); create the file first so the agent tails it from the start.
+install -d -m 0755 /var/log/gd-hosts/gd-ssh && touch /var/log/gd-hosts/gd-ssh/auth.log
 put "$S/wazuh-agent/ossec.conf" /var/ossec/etc/ossec.conf 0640
 chown root:wazuh /var/ossec/etc/ossec.conf
 systemctl daemon-reload
