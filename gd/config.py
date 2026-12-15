@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 
 from psycopg.conninfo import make_conninfo
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,7 +19,8 @@ class Settings(BaseModel):
     ollama_model: str
     group_window_s: int = 1800
     retriage_cooldown_s: int = 60
-    case_token_budget: int = 30000
+    case_token_budget: int = Field(30000, gt=0)  # triage tokens per case per budget_window_s
+    budget_window_s: int = Field(3600, gt=0)
     ollama_num_ctx: int = 16384     # explicit: the runtime default may silently truncate the prompt
     max_prompt_chars: int = 16000   # escape-heavy text measured ~0.78 tokens/char on qwen3:8b
     initial_lookback_s: int = 3600  # first poll on an empty store

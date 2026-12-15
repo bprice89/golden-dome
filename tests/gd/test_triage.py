@@ -212,3 +212,65 @@ def test_three_real_benign_confirms_keep_all_out_of_prompt(conn, settings):
     llm = FakeLLM(note(ids))
     triage_case(conn, cid, llm, settings)
     assert "memory:" not in llm.calls[0][1]
+
+
+def _spent(conn, case_id, tokens, minutes_ago):
+    conn.execute("INSERT INTO agent_steps (case_id, agent, status, input_tokens, created_at) "
+                 "VALUES (%s, 'triage', 'ok', %s, now() - make_interval(mins => %s))", (case_id, tokens, minutes_ago))
+
+
+def test_spend_older_than_the_window_does_not_count(conn, settings):
+    case_id, ids = make_case(conn, settings)
+    _spent(conn, case_id, settings.case_token_budget, 61)
+    llm = FakeLLM(note(ids))
+    assert triage_case(conn, case_id, llm, settings) is not None and len(llm.calls) == 1
+
+
+def test_over_budget_requeues_when_the_window_frees(conn, settings):
+    case_id, ids = make_case(conn, settings)
+    _spent(conn, case_id, 20000, 50)  # ages out in 10 min; then 10000 < 30000
+    _spent(conn, case_id, 10000, 5)
+    assert triage_case(conn, case_id, FakeLLM(note(ids)), settings) is None
+    job = conn.execute("SELECT not_before - now() AS wait FROM jobs WHERE kind = 'triage' AND case_id = %s "
+                       "AND status = 'pending'", (case_id,)).fetchone()
+    assert 9 * 60 <= job["wait"].total_seconds() <= 11 * 60
+    assert step(conn)["output"]["retry_at"]
+
+
+def test_over_budget_queues_a_retry_when_none_is_pending(conn, settings):
+    case_id, ids = make_case(conn, settings)
+    conn.execute("DELETE FROM jobs")  # the worker already claimed this run's job
+    _spent(conn, case_id, settings.case_token_budget, 30)
+    llm = FakeLLM(note(ids))
+    assert triage_case(conn, case_id, llm, settings) is None and llm.calls == []
+    job = conn.execute("SELECT not_before - now() AS wait FROM jobs WHERE kind = 'triage' AND status = 'pending'"
+                       ).fetchone()
+    assert 29 * 60 <= job["wait"].total_seconds() <= 31 * 60
+
+
+def test_spend_exactly_one_window_old_has_aged_out(conn, settings):
+    # The retry runs at created_at + window; that row must no longer count then, or the job loops.
+    case_id, ids = make_case(conn, settings)
+    conn.execute("INSERT INTO agent_steps (case_id, agent, status, input_tokens, created_at) VALUES "
+                 "(%s, 'triage', 'ok', %s, now() - make_interval(secs => %s))",
+                 (case_id, settings.case_token_budget, settings.budget_window_s))
+    llm = FakeLLM(note(ids))
+    triage_case(conn, case_id, llm, settings)
+    assert len(llm.calls) == 1
+
+
+def test_new_alerts_do_not_pull_the_retry_earlier(conn, settings):
+    case_id, ids = make_case(conn, settings)
+    _spent(conn, case_id, settings.case_token_budget, 30)
+    triage_case(conn, case_id, FakeLLM(note(ids)), settings)
+    ingest_findings(conn, [(falco("gd-dvwa", 0.5), {})], settings)  # same case, asks for a re-triage
+    jobs = conn.execute("SELECT not_before - now() AS wait FROM jobs WHERE kind = 'triage' AND case_id = %s "
+                        "AND status = 'pending'", (case_id,)).fetchall()
+    assert len(jobs) == 1 and jobs[0]["wait"].total_seconds() >= 29 * 60
+
+
+@pytest.mark.parametrize("field", ["case_token_budget", "budget_window_s"])
+def test_budget_settings_must_be_positive(settings, field):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        type(settings)(**{**settings.model_dump(), field: 0})
