@@ -111,7 +111,8 @@ def _action(conn, args, settings) -> int:
     ok, result = executor_send(settings, row, "undo" if undo else "do")
     (action_store.record_undo if undo else action_store.record)(conn, args.id, ok, result, actor="cli")
     conn.commit()
-    print(f"action {args.id} {('undone' if undo else 'executed') if ok else 'failed'}: {result}",
+    outcome = ("undone" if undo else "executed") if ok else ("undo failed" if undo else "failed")
+    print(f"action {args.id} {outcome}: {result}",
           file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 

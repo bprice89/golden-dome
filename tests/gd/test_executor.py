@@ -23,6 +23,7 @@ class FakeDocker:
                   "gd-ssh": {"Id": "def456" + "0" * 58, "nets": {"gd-internal"}, "paused": False}}
         self.calls = []
         self.fail_disconnect = set()  # networks whose next disconnect fails, like a docker daemon error
+        self.slow_disconnect = set()  # networks whose disconnect happens but the call still times out
 
     def _get(self, name):
         if name not in self.c:
@@ -34,6 +35,10 @@ class FakeDocker:
         return {"Id": c["Id"], "State": {"Paused": c["paused"]}, "NetworkSettings": {"Networks": {n: {} for n in c["nets"]}}}
 
     def disconnect(self, net, name):
+        if net in self.slow_disconnect:
+            self.slow_disconnect.discard(net)
+            self._get(name)["nets"].discard(net)
+            raise TimeoutError("timed out")
         if net in self.fail_disconnect:
             self.fail_disconnect.discard(net)
             raise ex.DockerError(f"failed to disconnect {name} from {net}")
@@ -137,6 +142,7 @@ def test_undo_isolate_idempotent_and_only_lab_networks(box):
 
 
 def test_undo_missing_container_404(box):
+    box.send(req())  # isolated and recorded, then the container is removed
     del box.docker.c["gd-dvwa"]
     code, out = box.send(req(op="undo", params={"networks": ["gd-dmz"]}))
     assert code == 404 and "No such container" in out["error"]
@@ -192,7 +198,9 @@ def test_lists_match_gate():
 def test_partial_isolate_failure_reports_what_changed_and_retry_completes(box):
     box.docker.fail_disconnect = {"gd-dmz"}
     code, out = box.send(req())
-    assert code == 500 and not out["ok"] and out["result"]["networks"] == ["gd-attacker"]
+    # gd-dmz is on the record even though its disconnect failed: recorded before acting, and undo only
+    # reconnects what the container is actually missing, so over-recording is safe; under-recording is not.
+    assert code == 500 and not out["ok"] and out["result"]["networks"] == ["gd-attacker", "gd-dmz"]
     code, out = box.send(req())  # Retry
     assert code == 200 and out["result"]["networks"] == ["gd-attacker", "gd-dmz", "gd-internal"]
     assert box.send(req(op="undo"))[0] == 200  # no params: the executor remembers what it changed
@@ -210,7 +218,7 @@ def test_undo_reconnects_only_what_it_disconnected(box):
     box.send(req(op="undo", params={"networks": ["gd-attacker", "gd-dmz", "gd-internal"]}))
     box.docker.c["gd-ssh"]["nets"] = {"gd-internal"}
     code, out = box.send(req(target="gd-ssh", op="undo", aid=99, params={"networks": ["gd-attacker"]}))
-    assert code == 200 and box.docker.c["gd-ssh"]["nets"] == {"gd-internal"}  # never isolated: nothing added
+    assert code != 200 and box.docker.c["gd-ssh"]["nets"] == {"gd-internal"}  # never isolated: nothing added
 
 
 def test_pause_and_unpause_are_idempotent(box):
@@ -219,3 +227,43 @@ def test_pause_and_unpause_are_idempotent(box):
     assert box.send(req(kind="pause_container", op="undo"))[0] == 200
     assert box.send(req(kind="pause_container", op="undo"))[0] == 200  # already running is success
     assert box.docker.calls == [("pause", "gd-dvwa"), ("unpause", "gd-dvwa")]
+
+
+def test_disconnect_that_times_out_but_happened_is_still_restored(box):
+    box.docker.slow_disconnect = {"gd-dmz"}
+    assert box.send(req())[0] == 500
+    assert box.send(req())[0] == 200  # Retry: docker no longer lists gd-dmz, but the record does
+    assert box.send(req(op="undo"))[0] == 200
+    assert box.docker.c["gd-dvwa"]["nets"] == {"bridge", "gd-attacker", "gd-dmz", "gd-internal"}
+
+
+def test_undo_isolate_without_a_record_is_an_error_not_success(box):
+    # e.g. the state file was lost: claiming "undone" would leave dvwa cut off while the board says restored
+    code, out = box.send(req(op="undo"))
+    assert code != 200 and not out["ok"] and "no record" in out["error"]
+
+
+def test_isolate_missing_container_404(box):
+    assert box.send(req(target="gd-juice"))[0] == 404
+
+
+def test_busy_executor_answers_503_without_acting(box):
+    box.ex.lock_wait_s = 0.05
+    with box.ex.lock:
+        code, out = box.send(req())
+    assert code == 503 and not out["ok"] and box.docker.c["gd-dvwa"]["nets"] >= {"gd-dmz"}
+
+
+def test_file_state_survives_restart(tmp_path):
+    f = str(tmp_path / "state.json")
+    ex.FileState(f).put(7, {"target": "gd-dvwa", "networks": ["gd-dmz"]})
+    assert ex.FileState(f).get(7) == {"target": "gd-dvwa", "networks": ["gd-dmz"]}
+    assert not (tmp_path / "state.json.tmp").exists()
+
+
+def test_file_state_missing_is_empty_but_corrupt_refuses_to_start(tmp_path):
+    assert ex.FileState(str(tmp_path / "none.json")).get(1) is None
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"7": {"targ')
+    with pytest.raises(ValueError):
+        ex.FileState(str(bad))

@@ -143,3 +143,16 @@ def test_failed_undo_is_kept_on_the_row(conn, settings):
     store.record_undo(conn, a, False, {"error": "no such container"}, actor="x")
     r = conn.execute("SELECT status, result FROM actions WHERE id = %s", (a,)).fetchone()
     assert r["status"] == "executed" and r["result"]["undo_error"] == "no such container"
+    store.record_undo(conn, a, True, {"reconnected": ["gd-dmz"]}, actor="x")  # a later undo works
+    r = conn.execute("SELECT status, result FROM actions WHERE id = %s", (a,)).fetchone()
+    assert r["status"] == "undone" and "undo_error" not in r["result"]
+
+
+def test_failed_action_that_changed_the_lab_counts_as_contained(conn, settings):
+    c = _case(conn, settings)
+    a = store.add(conn, c, _p(), "agent", None, actor="r")
+    b = store.add(conn, c, _p(target="gd-ssh"), "agent", None, actor="r")
+    for x, res in ((a, {"error": "timeout", "networks": ["gd-dmz"]}), (b, {"error": "refused"})):
+        store.approve(conn, x, actor="x")
+        store.record(conn, x, False, res, actor="x")
+    assert store.contained(conn) == {"gd-dvwa": "isolated"}  # b changed nothing

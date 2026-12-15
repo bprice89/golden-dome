@@ -41,6 +41,10 @@ class DockerError(Exception):
     pass
 
 
+class Busy(Exception):
+    pass
+
+
 class PartialFailure(Exception):
     """An action failed after changing part of the lab; `result` says what it changed (for Undo)."""
 
@@ -70,15 +74,19 @@ class FileState(MemoryState):
         self.path = path
         try:
             with open(path) as f:
-                self.d = json.load(f)
-        except (OSError, ValueError):
+                self.d = json.load(f)  # corrupt: raise, never start with every undo silently forgotten
+        except FileNotFoundError:
             self.d = {}
+        if not isinstance(self.d, dict):
+            raise ValueError(f"{path}: not a JSON object")
 
     def put(self, aid: int, v: dict) -> None:
         super().put(aid, v)
         tmp = self.path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(self.d, f)
+            f.flush()
+            os.fsync(f.fileno())  # survive a VM crash: the record is what Undo restores from
         os.replace(tmp, self.path)
 
 
@@ -150,6 +158,7 @@ class Executor:
         self.state = state if state is not None else MemoryState()
         self.nonces: dict[str, float] = {}
         self.lock = threading.Lock()  # one action at a time: nonce bookkeeping and lab changes don't interleave
+        self.lock_wait_s = 5.0  # busy -> 503 at once, so a queued request can't act after its client gave up
 
     def handle(self, body: bytes, signature: str) -> tuple[int, dict]:
         want = hmac.new(self.key, body, hashlib.sha256).hexdigest()
@@ -159,8 +168,14 @@ class Executor:
             req = json.loads(body)
             if not isinstance(req, dict):
                 raise ValueError
-            with self.lock:
+            if not self.lock.acquire(timeout=self.lock_wait_s):
+                raise Busy("executor busy with another action; try again")
+            try:
                 return 200, {"ok": True, "result": self._run(req)}
+            finally:
+                self.lock.release()
+        except Busy as e:
+            return 503, {"ok": False, "error": str(e)}
         except PartialFailure as e:
             return 500, {"ok": False, "error": str(e), "result": e.result}
         except (ValueError, Refused) as e:
@@ -200,10 +215,13 @@ class Executor:
     def _do_isolate_container(self, target, params, aid):
         # Retry-safe: networks cut by an earlier (failed or unanswered) attempt stay on the record.
         done = set((self.state.get(aid) or {}).get("networks") or [])
+        nets = sorted(self._lab_nets(target))  # outside the try: a missing container is a 404, not a partial
         try:
-            for n in sorted(self._lab_nets(target)):
-                self.docker.disconnect(n, target)
+            for n in nets:
+                # Record before acting: a call that times out after docker did it must still be undone.
                 done.add(n)
+                self.state.put(aid, {"target": target, "networks": sorted(done)})
+                self.docker.disconnect(n, target)
         except Exception as e:
             self.state.put(aid, {"target": target, "networks": sorted(done)})
             raise PartialFailure(f"{type(e).__name__}: {e}", {"networks": sorted(done)})
@@ -213,7 +231,9 @@ class Executor:
     def _undo_isolate_container(self, target, params, aid):
         # Reconnect only what this executor recorded disconnecting for this action, never what the request says.
         rec = self.state.get(aid) or {}
-        want = [n for n in rec.get("networks") or [] if n in LAB_SUBNETS] if rec.get("target") == target else []
+        if rec.get("target") != target:
+            raise Refused(f"no record of what action {aid} changed on {target}; reconnect it by hand")
+        want = [n for n in rec.get("networks") or [] if n in LAB_SUBNETS]
         have = self._lab_nets(target)
         todo = [n for n in want if n not in have]
         for n in todo:

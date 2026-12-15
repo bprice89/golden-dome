@@ -80,7 +80,7 @@ def record_undo(conn: psycopg.Connection, action_id: int, ok: bool, result: dict
     """executed/failed -> undone on success (undo result under result.undo). A failed undo keeps the status and
     stores its error as result.undo_error, so the drawer can show why."""
     if ok:
-        conn.execute("UPDATE actions SET status = 'undone', result = coalesce(result, '{}') || %s "
+        conn.execute("UPDATE actions SET status = 'undone', result = (coalesce(result, '{}') - 'undo_error') || %s "
                      "WHERE id = %s AND status IN ('executed', 'failed')", (Jsonb({"undo": result}), action_id))
     else:
         conn.execute("UPDATE actions SET result = coalesce(result, '{}') || %s WHERE id = %s",
@@ -93,8 +93,10 @@ def for_case(conn: psycopg.Connection, case_id: int) -> list[dict]:
 
 
 def contained(conn: psycopg.Connection) -> dict[str, str]:
-    """Machines currently isolated or paused by an executed, not undone, action (newest wins)."""
+    """Machines currently isolated or paused by an action not undone (newest wins). A failed isolate that cut
+    some networks counts."""
     return {r["target"]: r["state"] for r in conn.execute(
         "SELECT DISTINCT ON (target) target, CASE kind WHEN 'isolate_container' THEN 'isolated' ELSE 'paused' END "
-        "AS state FROM actions WHERE status = 'executed' AND kind IN ('isolate_container', 'pause_container') "
+        "AS state FROM actions WHERE kind IN ('isolate_container', 'pause_container') AND (status = 'executed' "
+        "OR (status = 'failed' AND jsonb_array_length(coalesce(result->'networks', '[]')) > 0)) "
         "ORDER BY target, executed_at DESC, id DESC")}
