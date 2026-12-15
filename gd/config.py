@@ -29,7 +29,7 @@ class Settings(BaseModel):
     investigate_delay_s: int = 60         # let archive events settle before gathering evidence
     investigate_cooldown_s: int = 300
     investigate_token_budget: int = 60000
-    ollama_embed_model: str = "nomic-embed-text"
+    ollama_embed_model: str = "nomic-embed-text:v1.5"
 
 
 def _read_env(path: Path) -> dict[str, str]:

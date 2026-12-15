@@ -50,4 +50,4 @@ def test_mission_role_can_select_memory_and_edges(conn, mission_settings):
 
 def test_m3_settings_defaults(settings):
     assert (settings.investigate_delay_s, settings.investigate_cooldown_s, settings.investigate_token_budget,
-            settings.ollama_embed_model) == (60, 300, 60000, "nomic-embed-text")
+            settings.ollama_embed_model) == (60, 300, 60000, "nomic-embed-text:v1.5")

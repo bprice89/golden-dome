@@ -79,7 +79,8 @@ def run_worker(settings: Settings, handlers: dict[str, Handler], stop: threading
 
 def default_handlers(settings: Settings) -> dict[str, Handler]:
     from gd.agents.triage import make_handler
-    return {"triage": make_handler(settings)}
+    from gd.memory import make_embed_handler
+    return {"triage": make_handler(settings), "memory_embed": make_embed_handler(settings)}
 
 
 def main(handlers: dict[str, Handler] | None = None) -> None:
