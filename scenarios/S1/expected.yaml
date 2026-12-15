@@ -26,6 +26,7 @@ steps:
   - name: initial_access
     technique: T1190
     host: gd-dvwa
+    explain: "DVWA's ping page passes your input to a shell. Adding '; <command>' after an address makes the web server run any command: the attacker now has code running on dvwa."
     expect_any:
       # DVWA's shell_exec() forks apache2 -> sh -c "ping ...; <injected>". Falco's
       # built-in "Run shell untrusted" rule (parent=apache2, untrusted parent spawning
@@ -41,6 +42,7 @@ steps:
   - name: discovery
     technique: T1046
     host: gd-dvwa
+    explain: "From dvwa, the attacker checks which internal machines answer on which ports (redis 6379, ssh 22, postgres 5432), mapping what to go after next."
     expect_any:
       # nc -z port probes from gd-dvwa to each gd-internal host. Zeek conn.log entries
       # matched by destination port + source IP (gd-dvwa's gd-internal address) + the
@@ -64,6 +66,7 @@ steps:
   - name: credential_access
     technique: T1552.001
     host: gd-dvwa
+    explain: "The attacker reads DVWA's config file, which holds the database password in plain text."
     expect_any:
       # `cat config.inc.php | tee /tmp/cred.<marker>`: the injected sh -c string gets
       # hex-encoded by the kernel's audit EXECVE record (it contains spaces), but the
@@ -80,6 +83,7 @@ steps:
   - name: lateral_movement
     technique: T1021.004
     host: gd-ssh
+    explain: "Using a weak password (labuser/labuser), the attacker logs into the internal ssh server from dvwa: they have moved deeper into the network."
     expect_any:
       # The VM agent tails ssh-box's auth.log (no agent inside the box) and raises the
       # sshd success alert. Pinning the source IP (gd-dvwa's gd-internal address) in the
@@ -91,6 +95,7 @@ steps:
   - name: collection_redis
     technique: T1005
     host: gd-redis
+    explain: "The attacker talks to redis (which has no password) and lists every key in it: grabbing the data stored there."
     expect_any:
       - index: archives
         location_contains: zeek
@@ -102,6 +107,7 @@ steps:
   - name: persistence
     technique: T1053.003
     host: gd-ssh
+    explain: "The attacker plants a scheduled-job (crontab) line on the ssh server, so their code would run again later even if this session ends."
     expect_any:
       # gd-ssh has no cron/crontab binary (none of our pinned images install one), so
       # the entry is staged by writing a crontab-style line straight into a file the
