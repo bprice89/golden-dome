@@ -75,6 +75,7 @@ def test_s1_contained_after_approval_and_undo_restores(live, tmp_path):
     s1 = subprocess.Popen(["bash", "scenarios/S1/run.sh"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, env={**os.environ, "GD_RUN_DIR": str(run_dir),
                                           "S1_HOLD_AFTER": "initial_access"})
+    act = None
     try:
         _wait(lambda: (run_dir / "hold").exists(), 300, "S1 to hold after step 1")
 
@@ -99,8 +100,9 @@ def test_s1_contained_after_approval_and_undo_restores(live, tmp_path):
     finally:
         if s1.poll() is None:
             s1.kill()
+        # Always restore dvwa, even when an assertion above failed.
+        undo = client.post(f"/api/action/{act['id']}/undo", json={}, headers=OK) if act else None
 
-    r = client.post(f"/api/action/{act['id']}/undo", json={}, headers=OK)
-    assert r.status_code == 200 and r.json()["status"] == "undone", r.text
+    assert undo.status_code == 200 and undo.json()["status"] == "undone", undo.text
     assert _dvwa_nets() == LAB_NETS
     assert vm("sudo docker inspect gd-dvwa --format '{{.State.Status}}'").stdout.strip() == "running"
