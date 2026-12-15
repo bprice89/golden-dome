@@ -24,6 +24,14 @@ json_output: true
 json_include_output_property: true
 json_include_tags_property: true
 json_include_output_fields_property: true
+# Built-in rules don't print container fields; add them to every event so alerts name the machine.
+append_output:
+  - match:
+      source: syscall
+    extra_fields:
+      - container.id
+      - container.name
+      - container.image.repository
 # Flush each event at once so detection latency stays low.
 buffered_outputs: false
 stdout_output:

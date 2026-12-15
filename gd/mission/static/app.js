@@ -137,7 +137,7 @@ const POS = {
 };
 const LINKS = [["gd-kali", "gd-dvwa"], ["gd-kali", "gd-juice"], ["gd-kali", "gd-cve"], ["gd-dvwa", "gd-dvwa-db"],
   ["gd-dvwa", "gd-ssh"], ["gd-dvwa", "gd-redis"], ["gd-dvwa", "gd-postgres"]];
-const STATUS = { none: "", detected: "DETECTED", judged: "SHIELD" };
+const STATUS = { none: "", detected: "DETECTED", judged: "SHIELD", cleared: "CLEARED" };
 const mapNodes = {}, mapEdges = {};
 let edgeLayer = null, fxLayer = null;
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -196,7 +196,8 @@ function renderNodes(list) {
       m.stat.textContent = (hot ? `ATTACKING ▲${n.alerts_15m}` : running ? "" : n.state) + (n.verdict ? ` · FLAGGED ${n.verdict}` : "");
     } else {
       m.stat.textContent = hot ? `UNDER ATTACK ▲${n.alerts_15m}` + (STATUS[n.defense] ? ` · ${STATUS[n.defense]}` : "")
-        : n.defense === "judged" ? `SHIELD · ${n.verdict}` : n.defense === "detected" ? "DETECTED" : running ? "" : n.state;
+        : n.defense === "judged" ? `SHIELD · ${n.verdict}` : n.defense === "cleared" ? `CLEARED · ${n.verdict}`
+        : n.defense === "detected" ? "DETECTED" : running ? "" : n.state;
     }
     m.title.textContent = `${n.name} · ${n.zone} · ${n.state}${n.status ? " (" + n.status + ")" : ""} · ${n.alerts_15m} alerts in 15m` +
       (n.case_id ? ` · case #${n.case_id} (${n.verdict || "awaiting triage"}) · click to open` : "");
@@ -434,6 +435,29 @@ function openCase(id) {
   loadDrawer();
 }
 
+// Close a case (audited, reason required). The only write the board makes; the server checks the
+// X-GD-Action header and this page's Origin.
+function closeButton(id) {
+  const b = el("button", { class: "case-close", title: "Close this case (asks for a reason)" }, "Close case");
+  b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const reason = (window.prompt(`Why close case #${id}? (saved to the audit log)`) || "").trim();
+    if (!reason) return;
+    b.disabled = true;
+    try {
+      // same-origin referrer policy: the page-wide no-referrer would make some browsers send "Origin: null".
+      const r = await fetch(`/api/case/${id}/close`, { method: "POST", cache: "no-store", referrerPolicy: "same-origin",
+        headers: { "Content-Type": "application/json", "X-GD-Action": "1" }, body: JSON.stringify({ reason }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      closeDrawer();
+    } catch (err) {
+      window.alert(`Could not close case #${id}: ${err.message}`);
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+
 function closeDrawer() {
   drawer.id = null;
   $("backdrop").hidden = true;
@@ -472,7 +496,8 @@ function renderCase(d) {
   const alerts = d.alerts || [];
 
   const header = [
-    el("h2", {}, `#${d.id} ${d.title}`, el("span", { class: `tag ${v}` }, v)),
+    el("h2", {}, `#${d.id} ${d.title}`, el("span", { class: `tag ${v}` }, v),
+      d.status === "open" ? closeButton(d.id) : el("span", { class: "tag closed" }, "closed")),
     el("div", { class: "sub" },
       `${d.total} alerts · ${fmtTime(d.opened_at)}–${fmtTime(d.last_seen)} · `,
       el("code", {}, (d.entities || []).join(", ") || "no entities"),

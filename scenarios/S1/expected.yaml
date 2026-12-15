@@ -56,6 +56,10 @@ steps:
       - index: archives
         location_contains: zeek
         field_equals: {data.id_resp_p: 5432, data.id_orig_h: "{dvwa_ip}"}
+      # Same probes as an alert: Falco sees DVWA's apache-forked nc connect inward.
+      - index: alerts
+        location_contains: falco
+        text_contains: ["gd_web_child_network", "container=gd-dvwa", "proc=nc"]
 
   - name: credential_access
     technique: T1552.001
@@ -68,6 +72,10 @@ steps:
       - index: archives
         location_contains: audit
         text_contains: "cred.{marker}"
+      # As an alert: Falco sees the apache-forked cat read DVWA's config file.
+      - index: alerts
+        location_contains: falco
+        text_contains: ["gd_web_child_reads_secrets", "config.inc.php"]
 
   - name: lateral_movement
     technique: T1021.004
@@ -87,6 +95,9 @@ steps:
       - index: archives
         location_contains: zeek
         field_equals: {data.id_resp_p: 6379, data.id_orig_h: "{dvwa_ip}"}
+      - index: alerts
+        location_contains: falco
+        text_contains: ["gd_web_child_network", ":6379"]
 
   - name: persistence
     technique: T1053.003
@@ -99,3 +110,6 @@ steps:
       - index: archives
         location_contains: audit
         text_contains: "crontab.{marker}"
+      - index: alerts
+        location_contains: falco
+        text_contains: ["gd_persistence_write", "crontab.{marker}"]

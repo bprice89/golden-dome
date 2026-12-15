@@ -113,9 +113,15 @@ def score(steps: list[dict], expected: dict, search: Search, dvwa_ip: str) -> li
     for i, st in enumerate(steps):
         e = spec[st["name"]]
         hits = [(idx, d) for idx, q in step_queries(steps, i, e["expect_any"], dvwa_ip) for d in search(idx, q)[:1]]
-        idx, first = min(hits, key=lambda h: parse_ts(h[1]["@timestamp"]), default=(None, None))
+        def earliest(hs):
+            return min(hs, key=lambda h: parse_ts(h[1]["@timestamp"]), default=(None, None))
+        _, first = earliest(hits)  # first sighting by any sensor sets the detection time
+        # ...but link the step to its alert if one matched, so it can be triaged (not archive-only).
+        idx, doc = earliest([h for h in hits if h[0] == INDEX["alerts"]])
+        if doc is None:
+            idx, doc = earliest(hits)
         start = parse_ts(st["start"])
         seen = parse_ts(first["@timestamp"]) if first else None
         out.append(StepScore(st["name"], e["technique"], e["host"], start, first is not None, seen,
-                             (seen - start).total_seconds() if seen else None, first["_id"] if first else None, idx))
+                             (seen - start).total_seconds() if seen else None, doc["_id"] if doc else None, idx))
     return out

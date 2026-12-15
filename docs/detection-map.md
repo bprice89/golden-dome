@@ -23,21 +23,35 @@ Source of truth for S1: `scenarios/S1/expected.yaml` (update this file when that
 
 | # | Step | What the attacker does | Noticed by | Stored as |
 |---|---|---|---|---|
-| 1 | initial_access | Types `127.0.0.1 ; <command>` into dvwa's ping form; dvwa runs the command | Falco (built-in rule "Run shell untrusted") | **alert** |
-| 2 | discovery | From dvwa, probes back-office ports: redis 6379, ssh 22, postgres 5432 | Zeek | archive only |
-| 3 | credential_access | Reads dvwa's database config file (`config.inc.php`) | auditd | archive only |
-| 4 | lateral_movement | Logs into ssh from dvwa as `labuser` | Wazuh, reading ssh's log | **alert** |
-| 5 | collection_redis | Pulls data from redis | Zeek | archive only |
-| 6 | persistence | Writes a cron-style "run me later" line on ssh | auditd | archive only |
+| 1 | initial_access | Types `127.0.0.1 ; <command>` into dvwa's ping form; dvwa runs the command | Falco (built-in "Run shell untrusted") | alert |
+| 2 | discovery | From dvwa, probes back-office ports: redis 6379, ssh 22, postgres 5432 | Falco `gd_web_child_network`; Zeek (archive) | alert |
+| 3 | credential_access | Reads dvwa's database config file (`config.inc.php`) | Falco `gd_web_child_reads_secrets`; auditd (archive) | alert |
+| 4 | lateral_movement | Logs into ssh from dvwa as `labuser` (weak password `labuser`) | Wazuh, reading ssh's log | alert |
+| 5 | collection_redis | Pulls data from redis | Falco `gd_web_child_network`; Zeek (archive) | alert |
+| 6 | persistence | Writes a cron-style "run me later" line on ssh | Falco `gd_persistence_write`; auditd (archive) | alert |
 
-"Archive only" = recorded and counted as caught by the S1 score, but no Wazuh rule
-raises an alert, so no case and no AI verdict. That's the "archive-only" number on the
-S1 tile. Turning these into alerts (new Wazuh rules, or M3's network sensors into cases)
-is open work.
+Every step now raises a Wazuh alert, so each becomes part of a case with an AI verdict.
+The S1 score times a step from its first sighting by any sensor, and links it to its alert.
+Zeek and Suricata events still stay archive-only (no case) until M3.
+
+## Our Falco rules (`lab/sensors/falco/gd_rules.yaml`)
+
+| Rule | Fires when | Why it's suspicious |
+|---|---|---|
+| `gd_shell_in_container` | A shell starts in a container (not its own startup) | Containers rarely need an interactive shell |
+| `gd_web_child_network` | A process started by a web server opens a network connection | Web servers talk to their DB themselves; a child doing it is a web shell probing or pivoting |
+| `gd_web_child_reads_secrets` | A web server's child reads a config/credentials file (`config.inc.php`, `.env`, `wp-config.php`, ssh keys...) | The app reads its config itself; a child reading it is stealing it |
+| `gd_persistence_write` | Something writes cron files, `authorized_keys` or shell startup files in a container | That's how attackers make code run again later |
+| `gd_security_tool_tampered` | A sensor's program, rules or config changes | Blinding the sensors |
 
 ## Known gaps
 
-- Falco's built-in rules (e.g. step 1's "Run shell untrusted") don't carry the container
-  name, so those alerts show as **gd-lab-vm** instead of the real machine.
+- Some events really happen on the VM itself (sensor setup, Docker networking, logins to the
+  VM) and show as **gd-lab-vm**. Container events now carry the container name on every
+  Falco rule (`append_output` in `lab/sensors/falco/falco.yaml`).
+- S1's launcher (`run.sh`) opens a shell in kali for each step, so kali gets its own case.
+- The web-child rules only see processes *started by* the web server. A web shell that works inside
+  the server process (PHP `fsockopen`, `file_get_contents`) is never a child, and an orphan adopted by a
+  non-server PID 1 (tini, catalina.sh) loses the web-server ancestry.
 - Falco misses events for ~15 s after it restarts.
 - Nothing blocks attacks yet (M4).

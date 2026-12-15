@@ -147,11 +147,23 @@ def test_node_cases_give_defense_state(conn, settings):
     assert "gd-redis" not in nc
 
 
-def test_node_cases_newest_case_wins(conn, settings):
+def test_node_cases_worst_open_verdict_wins(conn, settings):
+    # An older malicious case still open must not be hidden by a newer unjudged or benign one.
     from gd.mission.queries import node_cases
     ids = ingest_findings(conn, [(falco("gd-dvwa", 0), {})], settings)
     triage_case(conn, 1, FakeLLM(note(ids, "malicious")), settings)
-    ingest_findings(conn, [(falco("gd-dvwa", 120), {})], settings)  # 2 h later: a new case on the same asset
+    ids2 = ingest_findings(conn, [(falco("gd-dvwa", 120), {})], settings)  # 2 h later: a new case, same asset
     conn.commit()
     assert conn.execute("SELECT count(*) AS n FROM cases").fetchone()["n"] == 2
+    assert node_cases(conn)["gd-dvwa"] == {"case_id": 1, "verdict": "malicious"}
+    triage_case(conn, 2, FakeLLM(note(ids2, "benign")), settings)
+    conn.commit()
+    assert node_cases(conn)["gd-dvwa"] == {"case_id": 1, "verdict": "malicious"}
+
+
+def test_node_cases_newest_wins_among_equals(conn, settings):
+    from gd.mission.queries import node_cases
+    ingest_findings(conn, [(falco("gd-dvwa", 0), {})], settings)
+    ingest_findings(conn, [(falco("gd-dvwa", 120), {})], settings)
+    conn.commit()
     assert node_cases(conn)["gd-dvwa"] == {"case_id": 2, "verdict": None}
