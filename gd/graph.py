@@ -35,7 +35,7 @@ def neighbours(conn: psycopg.Connection, entity_ids: list[int], since: datetime,
                limit: int = 10) -> list[dict]:
     """Entities linked to any of entity_ids by an edge active in [since, until], busiest first."""
     return [dict(r) for r in conn.execute(
-        "SELECT o.type || ':' || o.value AS entity, e.kind, "
+        "SELECT e.id AS edge_id, o.type || ':' || o.value AS entity, e.kind, "
         "CASE WHEN e.src_entity_id = ANY(%(ids)s) THEN 'out' ELSE 'in' END AS direction, e.count, e.last_seen "
         "FROM entity_edges e JOIN entities o ON o.id = CASE WHEN e.src_entity_id = ANY(%(ids)s) "
         "THEN e.dst_entity_id ELSE e.src_entity_id END "

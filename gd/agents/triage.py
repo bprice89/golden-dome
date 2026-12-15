@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.untrusted import render_data_block
 from gd.config import Settings
+from gd import queue
 from gd.store import audit
 
 PROMPT_VERSION = "triage_v1"
@@ -102,7 +103,19 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
     _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res, prompt)
     audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": note.verdict,
                                                       "model": res.model, "prompt_version": PROMPT_VERSION})
+    if note.verdict in ("suspicious", "malicious"):
+        _enqueue_investigate(conn, case_id, settings)
     return note
+
+
+def _enqueue_investigate(conn: psycopg.Connection, case_id: int, settings: Settings) -> None:
+    """After a delay (archive events settle), and not sooner than the cooldown after the last run."""
+    nb = conn.execute(
+        "SELECT greatest(now() + make_interval(secs => %s), "
+        "coalesce(max(created_at), '-infinity') + make_interval(secs => %s)) AS t "
+        "FROM agent_steps WHERE case_id = %s AND agent = 'investigate'",
+        (settings.investigate_delay_s, settings.investigate_cooldown_s, case_id)).fetchone()["t"]
+    queue.enqueue(conn, "investigate", case_id, not_before=nb)
 
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):

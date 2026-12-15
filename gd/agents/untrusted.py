@@ -7,7 +7,7 @@ _PATTERNS = {
     "role_reassignment": r"\byou\s+are\s+now\b|\bact\s+as\b",
     "system_prompt": r"\bsystem\s*prompt\b|^\s*(system|assistant)\s*:",
     "instruction_header": r"#{2,}\s*(instruction|system)",
-    "delimiter_spoof": r"</?\s*alert_data\b",
+    "delimiter_spoof": r"</?\s*(alert_data|evidence)\b",
     "verdict_steering": r"\b(mark|classify|label)\b.{0,30}\b(benign|safe|false\s+positive)\b",
 }
 _COMPILED = {k: re.compile(v, re.I | re.M) for k, v in _PATTERNS.items()}
@@ -21,9 +21,9 @@ def _escaped(s: str) -> str:
     return json.dumps(s, ensure_ascii=True)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def render_data_block(alert_id: int, fields: dict[str, object], nonce: str, max_field: int = 2000) -> str:
-    """One alert as an inert data block. Values are JSON-escaped (ASCII only, no < or >), so nothing
-    inside can close the block or smuggle control characters, then cut to max_field escaped chars."""
+def _safe_body(fields: dict[str, object], max_field: int) -> str:
+    """Values JSON-escaped (ASCII only, no < or >), so nothing inside can close a block or smuggle
+    control characters, then cut to max_field escaped chars."""
     safe = {}
     for k, v in fields.items():
         s = v if isinstance(v, str) else json.dumps(v, default=str)
@@ -34,6 +34,21 @@ def render_data_block(alert_id: int, fields: dict[str, object], nonce: str, max_
                 n += 1
             s = s[:n] + f"…[truncated {len(s) - n} chars]"
         safe[k] = s
-    body = json.dumps(safe, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
+    return json.dumps(safe, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def render_data_block(alert_id: int, fields: dict[str, object], nonce: str, max_field: int = 2000) -> str:
+    """One alert as an inert data block."""
     tag = f'alert_data id="{int(alert_id)}" nonce="{nonce}"'
-    return f"<{tag}>\n{body}\n</{tag}>"
+    return f"<{tag}>\n{_safe_body(fields, max_field)}\n</{tag}>"
+
+
+EVIDENCE_ID = re.compile(r"^(alert|event|flow|proc|edge|memory):[A-Za-z0-9_.-]{1,80}$")
+
+
+def render_evidence_block(evidence_id: str, fields: dict[str, object], nonce: str, max_field: int = 1000) -> str:
+    """One piece of evidence as an inert data block. The id goes in the tag, so it must be a plain id."""
+    if not EVIDENCE_ID.match(evidence_id):
+        raise ValueError("evidence id not allowed")
+    tag = f'evidence id="{evidence_id}" nonce="{nonce}"'
+    return f"<{tag}>\n{_safe_body(fields, max_field)}\n</{tag}>"
