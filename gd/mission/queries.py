@@ -22,7 +22,12 @@ def scoreboard_db(conn: psycopg.Connection, chain: tuple[bool, int | None] | Non
                           "GROUP BY status"):
         queue[r["status"]] = r["n"]
     ok, broken = chain if chain is not None else audit.verify_chain(conn)
-    return {**row, "queue": queue, "audit_ok": ok, "audit_broken_at": broken}
+    ttc = conn.execute(
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY s) AS m FROM (SELECT extract(epoch FROM "
+        "min(a.executed_at) - c.opened_at) AS s FROM actions a JOIN cases c ON c.id = a.case_id "
+        "WHERE a.executed_at IS NOT NULL GROUP BY c.id, c.opened_at) t").fetchone()["m"]
+    return {**row, "queue": queue, "audit_ok": ok, "audit_broken_at": broken,
+            "time_to_contain_s": round(ttc, 1) if ttc is not None else None}
 
 
 def stream(conn: psycopg.Connection, after: int | None = None, limit: int = 50) -> list[dict]:
@@ -67,6 +72,10 @@ def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict 
         c["investigation"]["timeline"] = inv["output"].get("timeline", [])
     else:
         c["investigation"] = None
+    c["actions"] = conn.execute(
+        "SELECT id, kind, target, params, rationale, cited, proposed_by, status, policy_reason, decided_by, "
+        "decided_at, decision_note, executed_at, result, created_at FROM actions WHERE case_id = %s ORDER BY id",
+        (case_id,)).fetchall()
     c["memory"] = memory.lookup(conn, case_id, None)  # entity overlap only: no model call on a page read
     c["runs"] = conn.execute(
         "SELECT id, created_at, agent, status, model, input_tokens, output_tokens, output->>'error' AS error, "

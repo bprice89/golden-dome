@@ -191,8 +191,10 @@ function renderNodes(list) {
     m.caseId = n.case_id; m.defense = attacker ? "none" : n.defense; // the dome guards targets, not the attacker
     if (m.defense === "judged") shielded++;
     m.g.setAttribute("class", `node ${running ? "running" : "down"}${hot ? " hot" : ""} def-${m.defense}` +
-      `${attacker ? " attacker" : ""}${n.case_id ? " clickable" : ""}`);
-    if (attacker) {
+      `${attacker ? " attacker" : ""}${n.contained ? " contained" : ""}${n.case_id ? " clickable" : ""}`);
+    if (n.contained) {
+      m.stat.textContent = `CONTAINED · ${n.contained}`;
+    } else if (attacker) {
       m.stat.textContent = (hot ? `ATTACKING ▲${n.alerts_15m}` : running ? "" : n.state) + (n.verdict ? ` · FLAGGED ${n.verdict}` : "");
     } else {
       m.stat.textContent = hot ? `UNDER ATTACK ▲${n.alerts_15m}` + (STATUS[n.defense] ? ` · ${STATUS[n.defense]}` : "")
@@ -485,6 +487,61 @@ function confirmControl(d) {
   return sel;
 }
 
+// Containment proposals (Respond agent or analyst). Approve runs it in the lab via the signed executor;
+// Undo restores it. Same write guard as close/confirm. All text goes in as text nodes.
+const ACTION_LABEL = { isolate_container: "Isolate", pause_container: "Pause", block_ip: "Block IP", kill_process: "Kill process" };
+
+function actionButton(label, cls, path, body, confirmText) {
+  const b = el("button", { class: `act-btn ${cls}` }, label);
+  b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    let payload = body;
+    if (typeof body === "function") { payload = body(); if (!payload) return; }
+    if (confirmText && !window.confirm(confirmText)) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(path, { method: "POST", cache: "no-store", referrerPolicy: "same-origin",
+        headers: { "Content-Type": "application/json", "X-GD-Action": "1" }, body: JSON.stringify(payload) });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(out.detail || `HTTP ${r.status}`);
+      if (out.result && out.result.error) window.alert(`${label} failed: ${out.result.error}`);
+      drawer.sig = null;
+      loadDrawer();
+    } catch (err) {
+      window.alert(`${label} failed: ${err.message}`);
+      b.disabled = false;
+    }
+  });
+  return b;
+}
+
+function actionsSection(d) {
+  const rows = (d.actions || []).map((a) => {
+    const what = `${ACTION_LABEL[a.kind] || a.kind} ${a.target}` + (a.params && a.params.ip ? ` · ${a.params.ip}` : "") +
+      (a.params && a.params.pid ? ` · pid ${a.params.pid}` : "");
+    const btns = [];
+    if (a.status === "proposed" || a.status === "failed") {
+      if (d.status === "open") btns.push(actionButton(a.status === "failed" ? "Retry" : "Approve", "approve", `/api/action/${a.id}/approve`, {},
+        `${what}\n\nThis changes the lab now.` + (a.kind === "kill_process" ? " It cannot be undone." : "")));
+      if (a.status === "proposed") btns.push(actionButton("Reject", "reject", `/api/action/${a.id}/reject`, () => {
+        const note = (window.prompt(`Why reject "${what}"? (saved to the audit log)`) || "").trim();
+        return note ? { note } : null;
+      }));
+    }
+    if (a.status === "executed" && a.kind !== "kill_process") btns.push(actionButton("Undo", "undo", `/api/action/${a.id}/undo`, {}, `Undo: ${what}?`));
+    const err = a.result && a.result.error ? el("div", { class: "act-err" }, a.result.error) : null;
+    return el("div", { class: `act act-${a.status}` },
+      el("div", { class: "act-head" }, el("b", {}, what), el("span", { class: `tag st-${a.status}` }, a.status.replace(/_/g, " ")),
+        a.kind === "kill_process" ? el("span", { class: "flag" }, "irreversible") : null,
+        el("span", { class: "dim" }, `by ${a.proposed_by}`), ...btns),
+      el("div", { class: "act-why" }, a.policy_reason ? `Blocked by policy: ${a.policy_reason}` : a.rationale),
+      (a.cited || []).length ? el("div", { class: "chips" }, el("b", {}, "Cites "), ...a.cited.map((c) => el("span", { class: "chip" }, c))) : null,
+      a.decision_note ? el("div", { class: "dim" }, `Rejected: ${a.decision_note}`) : null, err);
+  });
+  return [el("div", { class: "sec" }, "Proposed actions"),
+    ...(rows.length ? rows : [el("div", { class: "empty" }, "No containment proposed (Respond runs after a suspicious or malicious investigation).")])];
+}
+
 // Investigate agent's report: summary, ATT&CK techniques with their evidence, scope, evidence timeline.
 function investigationSection(inv) {
   if (!inv) return [el("div", { class: "sec" }, "Investigation"), el("div", { class: "empty" }, "No investigation yet (runs after a suspicious or malicious triage).")];
@@ -596,7 +653,7 @@ function renderCase(d) {
 
   $("drawer-body").replaceChildren(...[drawer.err ? errBanner() : null, ...header,
     el("div", { class: "sec" }, "Triage suggestion"), sugg,
-    ...investigationSection(d.investigation), ...memorySection(d.memory),
+    ...investigationSection(d.investigation), ...actionsSection(d), ...memorySection(d.memory),
     el("div", { class: "sec" }, "Timeline · red = cited by the model"), tl,
     el("div", { class: "tl-ends" }, el("span", {}, fmtTime(times.length ? new Date(t0).toISOString() : null)),
       el("span", {}, fmtTime(times.length ? new Date(t1).toISOString() : null))),
