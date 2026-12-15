@@ -7,7 +7,6 @@ networks:
   # Lab containers must never join it.
   wazuh:
     name: gd-wazuh
-  gd-internal: { external: true }
 
 services:
   wazuh.manager:
@@ -15,8 +14,9 @@ services:
     container_name: gd-wazuh-manager
     hostname: wazuh.manager
     restart: always
-    # gd-internal for gd-ssh's agent, gd-wazuh for published ports. Not on attacker/dmz; no forwarding.
-    networks: [wazuh, gd-internal]
+    # gd-wazuh only (published ports for the VM agent). No lab box has an agent, so no lab network
+    # can reach the manager: a compromised box can't enroll a fake agent or forge sensor events.
+    networks: [wazuh]
     sysctls:
       net.ipv4.ip_forward: 0
       net.ipv6.conf.all.forwarding: 0

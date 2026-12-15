@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -20,7 +20,9 @@ test:
 
 COMPOSE := sudo docker compose -p gdlab --env-file /mnt/lab/versions.env -f /mnt/lab/compose/lab.yml
 
+# The ssh box's log file must exist first, or docker would create a directory in its place.
 lab-up:
+	limactl shell $(VM) -- sudo sh -c 'install -d -m 0755 /var/log/gd-hosts/gd-ssh && touch /var/log/gd-hosts/gd-ssh/auth.log'
 	limactl shell $(VM) -- $(COMPOSE) up -d --build --wait
 
 lab-down:
@@ -28,7 +30,7 @@ lab-down:
 
 WAZUH_COMPOSE := sudo docker compose -p gdwazuh --env-file /mnt/lab/versions.env --env-file /opt/gd/wazuh/.env -f /mnt/lab/wazuh/docker-compose.yml
 
-# Needs the lab up (external networks). Secrets go over stdin, not argv.
+# Secrets go over stdin, not argv.
 wazuh-up:
 	@test -f .env || { echo ".env missing: copy .env.example and set passwords" >&2; exit 1; }
 	limactl shell $(VM) -- sudo bash /mnt/lab/wazuh/up.sh < .env
@@ -84,6 +86,12 @@ test-unit:
 # Needs `make core-up` (and Ollama for llm-marked tests).
 test-core:
 	uv run pytest tests/gd -m "not lab"
+
+# Close a noise case with a reason (audited): make case-close ID=7 REASON="wazuh self-checks"
+# Read from the environment ($$), so a pasted reason can't run shell commands.
+case-close:
+	@test -n "$$ID" -a -n "$$REASON" || { echo 'usage: make case-close ID=<id> REASON="<why>"' >&2; exit 1; }
+	uv run gd close "$$ID" --reason="$$REASON"
 
 # Poller + worker on the Mac; Ctrl-C stops both.
 gd-run:

@@ -8,7 +8,12 @@ export DEBIAN_FRONTEND=noninteractive
 . /mnt/lab/versions.env
 
 apt-get update -y
-apt-get install -y ca-certificates curl gnupg dnsutils auditd audispd-plugins
+# Install only what's missing: auditd is apt-held later, and reinstalling a held package fails.
+MISSING=""
+for p in ca-certificates curl gnupg dnsutils auditd audispd-plugins; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || MISSING="$MISSING $p"
+done
+[ -z "$MISSING" ] || apt-get install -y $MISSING
 
 # Runtime state (certs, generated config, data) lives here, not in the ro mount.
 install -d -m 0755 -o root -g root /opt/gd

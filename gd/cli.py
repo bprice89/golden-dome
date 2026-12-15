@@ -1,8 +1,8 @@
-"""`gd cases` lists cases; `gd case <id>` shows one case's alerts and triage steps."""
+"""`gd cases` lists cases; `gd case <id>` shows one case's alerts and triage steps; `gd close <id> --reason`."""
 import argparse
 import sys
 
-from gd.cases import FRESH_SQL
+from gd.cases import FRESH_SQL, close_case
 from gd.config import load_settings
 from gd.store.db import connect
 
@@ -54,8 +54,25 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("cases")
     sub.add_parser("case").add_argument("id", type=int)
+    close = sub.add_parser("close", help="close an open case (audited)")
+    close.add_argument("id", type=int)
+    close.add_argument("--reason", required=True)
     args = p.parse_args(argv)
+    if args.cmd == "close" and not args.reason.strip():
+        print("closing a case needs a reason", file=sys.stderr)
+        return 2
     with connect(load_settings()) as conn:
+        if args.cmd == "close":
+            try:
+                closed = close_case(conn, args.id, args.reason)
+            except ValueError as e:
+                print(str(e), file=sys.stderr)
+                return 2
+            if not closed:
+                print(f"case {args.id} is not open", file=sys.stderr)
+                return 1
+            print(f"case {args.id} closed")
+            return 0
         return _case(conn, args.id) if args.cmd == "case" else (_cases(conn) or 0)
 
 

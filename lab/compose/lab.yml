@@ -55,10 +55,11 @@ services:
   ssh-box:
     build:
       context: ./ssh-box
-      args:
-        WAZUH_AGENT_APT_VERSION: ${WAZUH_AGENT_APT_VERSION}
     container_name: gd-ssh
     hostname: gd-ssh
+    # The VM agent tails this file; its dir names the asset (gd/ocsf.py _HOST_LOG). One file, not the dir:
+    # a mountpoint can't be swapped for a symlink, so the box can't point the VM's root agent at VM files.
+    volumes: ["/var/log/gd-hosts/gd-ssh/auth.log:/var/log/gd/auth.log"]
     networks: [internal]
   redis:
     image: ${REDIS_IMAGE}

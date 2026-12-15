@@ -2,7 +2,6 @@ import random
 import subprocess
 import time
 import uuid
-from datetime import datetime
 
 import pytest
 
@@ -17,7 +16,8 @@ ZEEK = "/opt/zeek/logs/current/conn.log"
 AUDIT = "/var/log/audit/audit.log"
 # gd-juice is distroless (no sh), so the shell trigger runs in gd-dvwa.
 SHELL_TARGET = "gd-dvwa"
-SSH_AGENT = "gd-ssh"
+SSH_BOX = "gd-ssh"
+SSH_LOG = "/var/log/gd-hosts/gd-ssh/auth.log"  # tailed by the VM agent; no agent inside the box
 SSH_OPTS = ("-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
             "-o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=5")
 LAB_COMPOSE = ("sudo docker compose -p gdlab --env-file /mnt/lab/versions.env "
@@ -93,7 +93,8 @@ def _ssh_from_dvwa(user: str, password: str, cmd: str = "true") -> subprocess.Co
 
 def _wait_ssh_alert(since: str, *must: dict, timeout_s: int = 180):
     return wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
-        {"match_phrase": {"agent.name": SSH_AGENT}},
+        {"match_phrase": {"agent.name": AGENT}},
+        {"match_phrase": {"location": SSH_LOG}},
         {"range": {"@timestamp": {"gte": since}}},
         *must,
     ]}}, timeout_s=timeout_s)
@@ -168,29 +169,23 @@ def test_auditd_execve_in_container():
                                         {"match_phrase": {"full_log": marker}}))
 
 
-def test_ssh_agent_active():
-    _wait_agent_active(SSH_AGENT, timeout_s=120)
+def test_ssh_box_runs_no_wazuh_agent():
+    # Its agent's own checks used to light gd-ssh up as "under attack" all day.
+    assert vm(f"sudo docker exec {SSH_BOX} pgrep -f wazuh", check=False).returncode == 1
+    a = _agent(SSH_BOX)
+    assert a is None or a["status"] != "active", a
 
 
-def test_ssh_agent_survives_restart():
-    # A restart keeps client.keys and /run; stale pidfiles pointing at a live PID (1) block daemons.
-    before = _wait_agent_active(SSH_AGENT, timeout_s=120)
-    docker(f"exec {SSH_AGENT} sh -c 'echo 1 > /run/rsyslogd.pid; "
-           f"echo 1 > /var/ossec/var/run/wazuh-agentd-1.pid'")
-    docker(f"restart {SSH_AGENT}")
-    # Manager shows the old agent "active" for minutes; require a keepalive from the new process.
-    restarted = datetime.fromisoformat(_now().replace("Z", "+00:00"))
-    a = None
-    for _ in range(18):  # bounded 3 min; agent keepalive is every 10s
-        a = _agent(SSH_AGENT)
-        if a and a.get("lastKeepAlive") and datetime.fromisoformat(a["lastKeepAlive"]) > restarted:
-            break
-        time.sleep(10)
-    else:
-        pytest.fail(f"no keepalive from {SSH_AGENT} after restart at {restarted}: {a}")
-    assert a["id"] == before["id"]
-    for proc in ("sshd", "rsyslogd", "wazuh-agentd"):  # the entrypoint exits if any is missing
-        assert vm(f"sudo docker exec {SSH_AGENT} pgrep -x {proc}", check=False).returncode == 0, proc
+def test_ssh_box_survives_restart():
+    # A restart keeps /run; a stale rsyslog pidfile pointing at a live PID (1) would block it.
+    docker(f"exec {SSH_BOX} sh -c 'echo 1 > /run/rsyslogd.pid'")
+    docker(f"restart {SSH_BOX}")
+    for proc in ("sshd", "rsyslogd"):  # the entrypoint exits if either is missing; waits up to 5 s for /dev/log
+        deadline = time.monotonic() + 20
+        while vm(f"sudo docker exec {SSH_BOX} pgrep -x {proc}", check=False).returncode != 0:
+            assert time.monotonic() < deadline, f"{proc} not running after restart"
+            time.sleep(1)
+    test_ssh_login_success_alert()
 
 
 def test_ssh_auth_failures_alert():
@@ -214,12 +209,138 @@ def test_ssh_login_success_alert():
 
 
 @pytest.mark.slow
-def test_ssh_agent_reenrolls_after_recreate():
-    old = _wait_agent_active(SSH_AGENT, timeout_s=120)
+def test_ssh_logs_survive_recreate():
     r = vm(LAB_COMPOSE + " --force-recreate ssh-box")
     assert r.returncode == 0, r
-    # A new agent id proves a fresh enrollment replaced the old registration.
-    _wait_agent_active(SSH_AGENT, timeout_s=300, not_id=old["id"])
+    test_ssh_login_success_alert()
+
+
+def test_exec_shell_in_wazuh_manager_still_alerts():
+    # The Wazuh exception covers its own binaries' children only, not anyone's shell in its container.
+    marker, since = uuid.uuid4().hex, _now()
+    assert docker(f"exec gd-wazuh-manager sh -c 'true # {marker}'").returncode == 0
+    doc = _wait_falco(marker, since)
+    assert "gd_shell_in_container" in doc["rule"]["description"], doc["rule"]
+
+
+def test_process_named_like_wazuh_still_alerts():
+    # Exceptions match the binary's real path, not its name. On the VM host, where Wazuh's place check passes.
+    marker, since = uuid.uuid4().hex, _now()
+    d = f"/tmp/gd-{marker}"
+    vm(f"sudo sh -c 'mkdir {d} && cp /bin/cat {d}/wazuh-modulesd && {d}/wazuh-modulesd /etc/shadow >/dev/null; "
+       f"rm -rf {d}'")
+    doc = wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
+        {"match_phrase": {"location": FALCO}},
+        {"match_phrase": {"full_log": "Sensitive file opened"}},
+        {"match_phrase": {"full_log": "/etc/shadow"}},
+        {"match_phrase": {"full_log": f"{d}/wazuh-modulesd"}},
+        {"range": {"@timestamp": {"gte": since}}}]}}, timeout_s=300)
+    assert f"{d}/wazuh-modulesd" in doc["full_log"], doc["full_log"]
+
+
+def _wait_tamper(marker: str, since: str):
+    doc = _wait_falco(marker, since)
+    assert "gd_security_tool_tampered" in doc["rule"]["description"] and doc["rule"]["level"] >= 12, doc["rule"]
+    return doc
+
+
+@pytest.mark.parametrize("how", ["write", "move_in", "move_out", "hardlink", "symlink", "delete"])
+def test_sensor_config_change_alerts(how):
+    # Watch the watchers: writing, moving, linking or deleting under a sensor's config dir raises a critical alert.
+    marker = uuid.uuid4().hex
+    f, t = f"/etc/suricata/gd-tamper-{marker}", f"/tmp/gd-tamper-{marker}"
+    if how == "delete":  # create it first, outside the measured window
+        vm(f"sudo touch {f}")
+        time.sleep(2)
+    since = _now()
+    cmd = {"delete": f"rm {f}", "write": f"touch {f}",
+           "move_in": f"touch {t} && mv {t} {f}",
+           "move_out": f"touch {f} 2>/dev/null; mv {f} {t}",
+           "hardlink": f"ln /etc/suricata/suricata.yaml {t}",
+           "symlink": f"ln -s /etc/suricata/suricata.yaml {t}"}[how]
+    vm(f"sudo sh -c '{cmd}; rm -f {f} {t}'")
+    # Pin the event type: cleanup's rm also alerts with the marker, and must not stand in for the case.
+    evts = {"write": ["open", "openat"], "move_in": ["rename", "renameat", "renameat2"],
+            "move_out": ["rename", "renameat", "renameat2"], "hardlink": ["link", "linkat"],
+            "symlink": ["symlink", "symlinkat"], "delete": ["unlink", "unlinkat"]}[how]
+    doc = wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
+        {"match_phrase": {"location": FALCO}},
+        {"match_phrase": {"full_log": "gd_security_tool_tampered"}},
+        {"match_phrase": {"full_log": marker}},
+        {"bool": {"should": [{"match_phrase": {"full_log": f"evt={e}"}} for e in evts], "minimum_should_match": 1}},
+        {"range": {"@timestamp": {"gte": since}}}]}}, timeout_s=300)
+    assert doc["rule"]["level"] >= 12, doc["rule"]
+
+
+def test_in_place_edit_of_agent_config_alerts():
+    # sed -i writes a temp file then renames it onto ossec.conf: the rename target is what's watched.
+    marker, since = uuid.uuid4().hex, _now()
+    vm(f"sudo sed -i -e '$a <!-- {marker} -->' /var/ossec/etc/ossec.conf")
+    vm(f"sudo sed -i -e '/{marker}/d' /var/ossec/etc/ossec.conf")
+    _wait_falco_any(since, "gd_security_tool_tampered", "/var/ossec/etc/ossec.conf")
+
+
+def _wait_falco_any(since: str, *phrases: str, timeout_s: int = 300):
+    return wait_for_doc("wazuh-alerts-*", {"bool": {"filter": [
+        {"match_phrase": {"location": FALCO}},
+        *[{"match_phrase": {"full_log": p}} for p in phrases],
+        {"range": {"@timestamp": {"gte": since}}}]}}, timeout_s=timeout_s)
+
+
+def _wait_older_than(container: str, seconds: int = 65):
+    """The startup exception covers a container's first 60 s; tests of what it must not cover wait it out."""
+    started = vm(f"sudo docker inspect -f '{{{{.State.StartedAt}}}}' {container}").stdout.strip()
+    age = float(vm(f"echo $(( $(date +%s) - $(date -d {started} +%s) ))").stdout)
+    if age < seconds:
+        time.sleep(seconds - age)
+
+
+def test_double_forked_shell_in_container_alerts():
+    # An orphan is reparented to PID 1 (tini) before it execs; the startup exception must not cover it.
+    _wait_older_than(SSH_BOX)
+    marker, since = uuid.uuid4().hex, _now()
+    r = docker(f"exec {SSH_BOX} perl -e 'exit if fork; sleep 1; exec \"/bin/sh\", \"-c\", \"true # {marker}\"'")
+    assert r.returncode == 0, r
+    doc = _wait_falco(marker, since)
+    assert "gd_shell_in_container" in doc["rule"]["description"], doc["rule"]
+
+
+def test_private_s6_svscan_in_manager_alerts():
+    # After startup no s6-supervised shell is exempt, including one under a private svscan.
+    _wait_older_than("gd-wazuh-manager")
+    marker, since = uuid.uuid4().hex, _now()
+    d = f"/tmp/gd-s6-{marker}"
+    r = docker(f"exec gd-wazuh-manager sh -c 'mkdir -p {d}/svc && "
+               f"printf \"#!/bin/sh\\nexec sh -c \\\"sleep 30 # {marker}\\\"\\n\" > {d}/svc/run && "
+               f"chmod +x {d}/svc/run && (timeout 8 /usr/bin/s6-svscan {d} >/dev/null 2>&1 || true); rm -rf {d}'")
+    assert r.returncode == 0, r
+    # The docker exec shell itself carries the marker too; pin the supervised one.
+    _wait_falco_any(since, "gd_shell_in_container", f"sleep 30 # {marker}", "parent=s6-supervise")
+
+
+def test_orphaned_s6_supervise_in_manager_alerts():
+    # execline's `background` orphans s6-supervise; the real PID-1 svscan adopts it. Its shells must alert.
+    _wait_older_than("gd-wazuh-manager")
+    marker, since = uuid.uuid4().hex, _now()
+    d = f"/tmp/gd-s6o-{marker}"
+    r = docker(f"exec gd-wazuh-manager sh -c 'mkdir -p {d} && "
+               f"printf \"#!/bin/sh\\nexec sh -c \\\"sleep 30 # {marker}\\\"\\n\" > {d}/run && "
+               f"chmod +x {d}/run && /usr/bin/background /usr/bin/s6-supervise {d} \"\" true'")
+    assert r.returncode == 0, r
+    try:
+        _wait_falco_any(since, "gd_shell_in_container", f"sleep 30 # {marker}", "parent=s6-supervise")
+    finally:
+        # s6-svc -dx: stop the service and its supervisor (pkill -f would match this shell's own cmdline).
+        vm(f"sudo docker exec gd-wazuh-manager sh -c '/usr/bin/s6-svc -dx {d}; sleep 2; rm -rf {d}'", check=False)
+
+
+def test_foreground_launched_shell_in_manager_alerts():
+    # execline's `foreground` launches the manager's startup scripts; anyone can run it later.
+    _wait_older_than("gd-wazuh-manager")
+    marker, since = uuid.uuid4().hex, _now()
+    assert docker(f"exec gd-wazuh-manager /usr/bin/foreground sh -c 'true # {marker}' '' true").returncode == 0
+    doc = _wait_falco(marker, since)
+    assert "gd_shell_in_container" in doc["rule"]["description"], doc["rule"]
 
 
 @pytest.mark.slow

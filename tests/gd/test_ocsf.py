@@ -83,3 +83,26 @@ def test_recreated_infra_container_is_still_infra():
     d = json.loads((FIX / "falco_shell.json").read_text())["_source"]
     d["data"]["output_fields"]["container"]["name"] = "652d995c5a44_gd-wazuh-manager"
     assert subject_entities(wazuh_to_finding("id", d), SETTINGS) == []
+
+
+def _hostlog(location, agent="gd-lab-vm"):
+    d = {"@timestamp": "2026-12-04T15:00:00.000Z", "location": location,
+         "rule": {"level": 3, "id": "5715", "description": "sshd: authentication success."},
+         "agent": {"name": agent, "id": "001"}, "data": {"srcip": "172.19.0.5", "dstuser": "labuser"},
+         "full_log": "Accepted password for labuser from 172.19.0.5 port 4242 ssh2"}
+    return wazuh_to_finding("id", d)
+
+
+def test_host_log_dir_names_the_asset():
+    # A lab box's logs are tailed by the VM agent from /var/log/gd-hosts/<asset>/; the dir names the machine.
+    f = _hostlog("/var/log/gd-hosts/gd-ssh/auth.log")
+    assert f.host == "gd-ssh"
+    assert ("asset", "gd-ssh") in subject_entities(f, SETTINGS)
+
+
+@pytest.mark.parametrize("loc", ["/var/log/auth.log", "/var/log/gd-hosts/../auth.log", "/var/log/gd-hosts/auth.log",
+                                 "/tmp/var/log/gd-hosts/gd-ssh/auth.log", "/var/log/gd-hosts/GD SSH/auth.log", None])
+def test_other_locations_name_no_asset(loc):
+    f = _hostlog(loc)
+    assert f.host is None
+    assert not any(t == "asset" for t, _ in subject_entities(f, SETTINGS))

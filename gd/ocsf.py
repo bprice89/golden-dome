@@ -25,6 +25,7 @@ class Finding(BaseModel):
     dst_ip: str | None = None
     observer_ip: str | None = None
     container: str | None = None
+    host: str | None = None   # machine whose own log file the alert came from
     user: str | None = None
     message: str = ""         # untrusted log text, untruncated here
 
@@ -37,6 +38,8 @@ def _get(d: dict, path: str):
     return d
 
 
+# Lab boxes' own logs, tailed by the VM agent from a per-machine dir; the dir (host-controlled) names the asset.
+_HOST_LOG = re.compile(r"^/var/log/gd-hosts/([a-z0-9][a-z0-9-]*)/[^/]+$")
 _RECREATED = re.compile(r"^[0-9a-f]{12}_")  # docker renames the old container <id>_<name> during recreate
 
 
@@ -45,6 +48,11 @@ def _container(v) -> str | None:
     if not isinstance(v, str) or v in ("", "null", "host"):
         return None
     return _RECREATED.sub("", v, count=1)
+
+
+def _host(location) -> str | None:
+    m = _HOST_LOG.match(location) if isinstance(location, str) else None
+    return m.group(1) if m else None
 
 
 def _severity(level: int) -> int:
@@ -67,6 +75,7 @@ def wazuh_to_finding(doc_id: str, src: dict) -> Finding:
         src_ip=data.get("src_ip") or data.get("srcip"),
         dst_ip=data.get("dest_ip") or data.get("dstip"),
         container=_container(_get(data, "output_fields.container.name")),
+        host=_host(src.get("location")),
         # Auth events only: Falco's user is almost always root and would glue every case together.
         user=data.get("dstuser") or data.get("srcuser"),
         message=str(message),
@@ -81,6 +90,8 @@ def subject_entities(f: Finding, settings: Settings) -> list[tuple[str, str]]:
         out.append(("asset", f.container))
     elif f.container:
         return []  # alert about infra: nothing to group on
+    if f.host:
+        out.append(("asset", f.host))
     if f.observer and f.observer not in settings.sensor_agents:
         out.append(("asset", f.observer))
         if f.observer_ip and f.observer_ip != "127.0.0.1":

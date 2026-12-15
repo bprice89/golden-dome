@@ -62,7 +62,9 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
                 job_id: int | None = None) -> TriageNote | None:
     """Writes one agent_steps row and, if the note is valid, the case's triage suggestion.
     LLM transport errors propagate so the job is retried."""
-    case = conn.execute("SELECT id, severity_id FROM cases WHERE id = %s", (case_id,)).fetchone()
+    case = conn.execute("SELECT id, severity_id FROM cases WHERE id = %s AND status = 'open'", (case_id,)).fetchone()
+    if case is None:
+        return None  # closed (or gone): nothing to suggest, no tokens spent
     case_alert_ids = {r["alert_id"] for r in conn.execute(
         "SELECT alert_id FROM case_alerts WHERE case_id = %s", (case_id,))}
     alerts = list(conn.execute(
@@ -92,9 +94,12 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
         return None
 
+    if conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
+                    "triage_at = now() WHERE id = %s AND status = 'open'",
+                    (note.verdict, note.severity, note.summary, case_id)).rowcount == 0:
+        _step(conn, case_id, job_id, "closed", shown, res.model, note.model_dump(), res, prompt)
+        return None  # closed while the model was thinking; spend recorded, no suggestion
     _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res, prompt)
-    conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
-                 "triage_at = now() WHERE id = %s", (note.verdict, note.severity, note.summary, case_id))
     audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": note.verdict,
                                                       "model": res.model, "prompt_version": PROMPT_VERSION})
     return note
