@@ -1,8 +1,10 @@
-"""`gd cases` lists cases; `gd case <id>` shows one case's alerts and triage steps; `gd close <id> --reason`."""
+"""`gd cases` lists cases; `gd case <id>` shows one case's alerts and agent steps; `gd close <id> --reason`;
+`gd confirm <id> --verdict --notes` saves an analyst verdict to case memory."""
 import argparse
 import sys
 
 from gd.cases import FRESH_SQL, close_case
+from gd.memory import VERDICTS, confirm_case
 from gd.config import load_settings
 from gd.store.db import connect
 
@@ -57,11 +59,26 @@ def main(argv: list[str] | None = None) -> int:
     close = sub.add_parser("close", help="close an open case (audited)")
     close.add_argument("id", type=int)
     close.add_argument("--reason", required=True)
+    confirm = sub.add_parser("confirm", help="save your verdict on a case to case memory (audited)")
+    confirm.add_argument("id", type=int)
+    confirm.add_argument("--verdict", required=True, choices=VERDICTS)
+    confirm.add_argument("--notes", required=True, help="why: what this activity is")
     args = p.parse_args(argv)
     if args.cmd == "close" and not args.reason.strip():
         print("closing a case needs a reason", file=sys.stderr)
         return 2
+    if args.cmd == "confirm" and not args.notes.strip():
+        print("confirming a verdict needs notes", file=sys.stderr)
+        return 2
     with connect(load_settings()) as conn:
+        if args.cmd == "confirm":
+            mid = confirm_case(conn, args.id, args.verdict, args.notes, actor="cli")
+            conn.commit()
+            if mid is None:
+                print(f"case {args.id} is not open, or already confirmed", file=sys.stderr)
+                return 1
+            print(f"memory {mid} saved for case {args.id} ({args.verdict})")
+            return 0
         if args.cmd == "close":
             try:
                 closed = close_case(conn, args.id, args.reason)

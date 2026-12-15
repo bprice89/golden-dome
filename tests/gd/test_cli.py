@@ -64,3 +64,28 @@ def test_late_old_alert_beyond_shown_window_not_flagged_forever(conn, settings, 
     conn.commit()
     cli.main(["cases"])
     assert " new" not in capsys.readouterr().out
+
+
+def test_confirm_saves_memory(conn, settings, capsys):
+    seed(conn, settings)
+    assert cli.main(["confirm", "1", "--verdict", "benign", "--notes", "nightly backup"]) == 0
+    mid = conn.execute("SELECT id FROM memory WHERE case_id = 1").fetchone()["id"]
+    assert f"memory {mid} saved" in capsys.readouterr().out
+    assert cli.main(["confirm", "1", "--verdict", "benign", "--notes", "again"]) == 1
+
+
+@pytest.mark.parametrize("argv", [["confirm", "1", "--verdict", "unknown", "--notes", "x"],
+                                  ["confirm", "1", "--verdict", "benign", "--notes", " "]])
+def test_confirm_rejects_bad_input(conn, settings, argv):
+    seed(conn, settings)
+    with pytest.raises(SystemExit) if "unknown" in argv else _noop():
+        assert cli.main(argv) == 2
+    assert conn.execute("SELECT count(*) AS n FROM memory").fetchone()["n"] == 0
+
+
+class _noop:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False

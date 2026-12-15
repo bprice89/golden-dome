@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 
 import psycopg
 
+from gd import memory
+
 from gd.cases import FRESH_SQL
 from gd.store import audit
 
@@ -44,7 +46,7 @@ def cases(conn: psycopg.Connection) -> list[dict]:
 def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict | None:
     c = conn.execute(
         f"SELECT c.id, c.title, c.status, c.severity_id, c.opened_at, c.last_seen, c.triage_verdict AS verdict, "
-        f"c.triage_severity AS triage_severity, c.triage_summary AS summary, {FRESH_SQL} AS fresh, "
+        f"c.triage_severity AS triage_severity, c.triage_summary AS summary, c.confirmed_verdict, {FRESH_SQL} AS fresh, "
         f"{ENTITIES} AS entities, (SELECT count(*) FROM case_alerts ca WHERE ca.case_id = c.id) AS total "
         f"FROM cases c WHERE c.id = %s", (case_id,)).fetchone()
     if not c:
@@ -57,6 +59,15 @@ def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict 
                       "ORDER BY id DESC LIMIT 1", (case_id,)).fetchone()
     out = (ok or {}).get("output") or {}
     c["cited"], c["reasons"], c["model"] = out.get("cited_alert_ids", []), out.get("reasons", []), (ok or {}).get("model")
+    inv = conn.execute("SELECT output FROM agent_steps WHERE case_id = %s AND agent = 'investigate' AND status = 'ok' "
+                       "ORDER BY id DESC LIMIT 1", (case_id,)).fetchone()
+    if inv and inv["output"]:
+        n = inv["output"].get("note") or {}
+        c["investigation"] = {k: n.get(k) for k in ("summary", "verdict", "techniques", "scope")}
+        c["investigation"]["timeline"] = inv["output"].get("timeline", [])
+    else:
+        c["investigation"] = None
+    c["memory"] = memory.lookup(conn, case_id, None)  # entity overlap only: no model call on a page read
     c["runs"] = conn.execute(
         "SELECT id, created_at, agent, status, model, input_tokens, output_tokens, output->>'error' AS error, "
         "prompt IS NOT NULL AS has_prompt FROM agent_steps WHERE case_id = %s ORDER BY id DESC", (case_id,)).fetchall()

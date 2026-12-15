@@ -458,6 +458,58 @@ function closeButton(id) {
   return b;
 }
 
+function confirmControl(d) {
+  if (d.confirmed_verdict) return el("span", { class: `tag ${d.confirmed_verdict}`, title: "Saved to case memory" }, `confirmed ${d.confirmed_verdict}`);
+  if (d.status !== "open") return null;
+  const sel = el("select", { class: "case-confirm", title: "Your verdict, saved to case memory" },
+    el("option", { value: "" }, "Confirm verdict…"),
+    ...["benign", "suspicious", "malicious"].map((v) => el("option", { value: v }, v)));
+  sel.addEventListener("click", (e) => e.stopPropagation());
+  sel.addEventListener("change", async () => {
+    const verdict = sel.value;
+    if (!verdict) return;
+    const notes = (window.prompt(`Confirm case #${d.id} as ${verdict}. What is this activity? (saved to memory and the audit log)`) || "").trim();
+    if (!notes) { sel.value = ""; return; }
+    sel.disabled = true;
+    try {
+      const r = await fetch(`/api/case/${d.id}/confirm`, { method: "POST", cache: "no-store", referrerPolicy: "same-origin",
+        headers: { "Content-Type": "application/json", "X-GD-Action": "1" }, body: JSON.stringify({ verdict, notes }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      drawer.sig = null;
+      loadDrawer();
+    } catch (err) {
+      window.alert(`Could not confirm case #${d.id}: ${err.message}`);
+      sel.disabled = false; sel.value = "";
+    }
+  });
+  return sel;
+}
+
+// Investigate agent's report: summary, ATT&CK techniques with their evidence, scope, evidence timeline.
+function investigationSection(inv) {
+  if (!inv) return [el("div", { class: "sec" }, "Investigation"), el("div", { class: "empty" }, "No investigation yet (runs after a suspicious or malicious triage).")];
+  const techs = (inv.techniques || []).map((t) => el("span", { class: "chip", title: `evidence: ${(t.evidence_ids || []).join(", ")}` }, t.id));
+  const tl = (inv.timeline || []).map((e) => el("div", { class: "al" },
+    el("span", { class: "t" }, fmtTime(e.time)), el("span", { class: "id" }, e.id),
+    el("span", { class: `src src-${e.source}` }, e.source), el("span", { class: "title", title: e.label }, e.label)));
+  return [el("div", { class: "sec" }, `Investigation · ${inv.verdict}`),
+    el("div", { class: `verdict v-${inv.verdict}` }, inv.summary || ""),
+    el("div", { class: "chips" }, el("b", {}, "ATT&CK "), ...(techs.length ? techs : [el("span", { class: "dim" }, "none")])),
+    el("div", { class: "chips" }, el("b", {}, "Scope "), el("code", {}, (inv.scope || []).join(", ") || "–")),
+    el("div", { class: "sec" }, `Evidence timeline · ${tl.length} items`), ...tl];
+}
+
+function memorySection(mem) {
+  const rows = (mem || []).map((m) => el("div", { class: "al" },
+    el("span", { class: `tag ${m.verdict}` }, m.verdict), el("span", { class: "id" }, `case #${m.case_id}`),
+    el("span", { class: "t" }, `score ${m.score} · ${m.age_days}d ago`),
+    el("span", { class: "title", title: m.notes }, m.notes),
+    m.repeat_benign ? el("span", { class: "flag", title: "This pattern was confirmed benign 3+ times in 14 days: kept out of the AI's prompts" }, "repeat benign") : null,
+    m.withheld_high_severity ? el("span", { class: "flag", title: "High-severity case: past verdicts are not shown to the AI" }, "withheld") : null));
+  return [el("div", { class: "sec" }, "Memory · confirmed verdicts on similar cases"),
+    ...(rows.length ? rows : [el("div", { class: "empty" }, "No similar confirmed cases.")])];
+}
+
 function closeDrawer() {
   drawer.id = null;
   $("backdrop").hidden = true;
@@ -497,7 +549,7 @@ function renderCase(d) {
 
   const header = [
     el("h2", {}, `#${d.id} ${d.title}`, el("span", { class: `tag ${v}` }, v),
-      d.status === "open" ? closeButton(d.id) : el("span", { class: "tag closed" }, "closed")),
+      d.status === "open" ? closeButton(d.id) : el("span", { class: "tag closed" }, "closed"), confirmControl(d)),
     el("div", { class: "sub" },
       `${d.total} alerts · ${fmtTime(d.opened_at)}–${fmtTime(d.last_seen)} · `,
       el("code", {}, (d.entities || []).join(", ") || "no entities"),
@@ -544,6 +596,7 @@ function renderCase(d) {
 
   $("drawer-body").replaceChildren(...[drawer.err ? errBanner() : null, ...header,
     el("div", { class: "sec" }, "Triage suggestion"), sugg,
+    ...investigationSection(d.investigation), ...memorySection(d.memory),
     el("div", { class: "sec" }, "Timeline · red = cited by the model"), tl,
     el("div", { class: "tl-ends" }, el("span", {}, fmtTime(times.length ? new Date(t0).toISOString() : null)),
       el("span", {}, fmtTime(times.length ? new Date(t1).toISOString() : null))),
