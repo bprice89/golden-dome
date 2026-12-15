@@ -4,6 +4,8 @@ import subprocess
 import time
 import uuid
 
+from gd.ocsf import wazuh_to_finding
+
 import pytest
 from conftest import docker, vm
 from test_isolation import _nets
@@ -115,9 +117,10 @@ def test_falco_shell_in_container():
 def test_falco_alert_carries_pid():
     # kill_process may only target a pid the sensors saw: Falco must report it.
     marker, since = _falco_trigger()
-    proc = _wait_falco(marker, since)["data"]["output_fields"]["proc"]
-    assert isinstance(proc.get("pid"), int) and proc["pid"] > 1, proc
-    assert isinstance(proc.get("vpid"), int) and proc["vpid"] > 0, proc
+    doc = _wait_falco(marker, since)
+    proc = doc["data"]["output_fields"]["proc"]  # Wazuh stores them as text; the Finding turns them into ints
+    f = wazuh_to_finding(doc.get("_id", "x"), doc)
+    assert f.pid == int(proc["pid"]) and f.pid > 1 and f.vpid and f.vpid > 0, proc
 
 
 def test_suricata_selftest_signature():
