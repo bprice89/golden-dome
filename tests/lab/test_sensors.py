@@ -112,6 +112,14 @@ def test_falco_shell_in_container():
     assert doc["data"]["output_fields"]["container"]["name"] == SHELL_TARGET, doc["data"]
 
 
+def test_falco_alert_carries_pid():
+    # kill_process may only target a pid the sensors saw: Falco must report it.
+    marker, since = _falco_trigger()
+    proc = _wait_falco(marker, since)["data"]["output_fields"]["proc"]
+    assert isinstance(proc.get("pid"), int) and proc["pid"] > 1, proc
+    assert isinstance(proc.get("vpid"), int) and proc["vpid"] > 0, proc
+
+
 def test_suricata_selftest_signature():
     marker, since = _suricata_trigger()
     _wait_suricata(marker, since)

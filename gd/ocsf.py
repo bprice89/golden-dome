@@ -27,6 +27,8 @@ class Finding(BaseModel):
     container: str | None = None
     host: str | None = None   # machine whose own log file the alert came from
     user: str | None = None
+    pid: int | None = None    # Falco host pid (proc.pid): only for kill_process checks
+    vpid: int | None = None   # same process, pid inside its container
     message: str = ""         # untrusted log text, untruncated here
 
 
@@ -41,6 +43,20 @@ def _get(d: dict, path: str):
 # Lab boxes' own logs, tailed by the VM agent from a per-machine dir; the dir (host-controlled) names the asset.
 _HOST_LOG = re.compile(r"^/var/log/gd-hosts/([a-z0-9][a-z0-9-]*)/[^/]+$")
 _RECREATED = re.compile(r"^[0-9a-f]{12}_")  # docker renames the old container <id>_<name> during recreate
+
+
+def _pid(fields: dict, name: str) -> int | None:
+    """Falco proc.pid / proc.vpid, nested (as Wazuh stores it) or flat; anything but a positive int is None."""
+    v = _get(fields, f"proc.{name}") if isinstance(fields, dict) else None
+    if v is None and isinstance(fields, dict):
+        v = fields.get(f"proc.{name}")
+    if isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
 
 
 def _container(v) -> str | None:
@@ -78,6 +94,8 @@ def wazuh_to_finding(doc_id: str, src: dict) -> Finding:
         host=_host(src.get("location")),
         # Auth events only: Falco's user is almost always root and would glue every case together.
         user=data.get("dstuser") or data.get("srcuser"),
+        pid=_pid(data.get("output_fields"), "pid"),
+        vpid=_pid(data.get("output_fields"), "vpid"),
         message=str(message),
     )
 

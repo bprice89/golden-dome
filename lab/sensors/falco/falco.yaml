@@ -32,6 +32,8 @@ append_output:
       - container.id
       - container.name
       - container.image.repository
+      - proc.pid
+      - proc.vpid
 # Flush each event at once so detection latency stays low.
 buffered_outputs: false
 stdout_output:
