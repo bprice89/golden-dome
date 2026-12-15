@@ -8,12 +8,12 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, ValidationError
 
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
-from gd.agents.untrusted import render_data_block
+from gd.agents.untrusted import render_data_block, render_evidence_block
 from gd.config import Settings
-from gd import queue
+from gd import memory, queue
 from gd.store import audit
 
-PROMPT_VERSION = "triage_v1"
+PROMPT_VERSION = "triage_v2"
 SYSTEM = (Path(__file__).parent / "prompts" / f"{PROMPT_VERSION}.txt").read_text()
 MAX_ALERTS = 20
 
@@ -24,6 +24,7 @@ class TriageNote(BaseModel):
     summary: str = Field(max_length=600)
     reasons: list[str] = Field(max_length=5)
     cited_alert_ids: list[int] = Field(min_length=1)
+    cited_memory_ids: list[int] = Field(default=[], max_length=5)
 
 
 def _step(conn, case_id, job_id, status, alert_ids, model, output=None, res: LLMResult | None = None,
@@ -59,8 +60,19 @@ def _prompt(case: dict, alerts: list[dict], total: int, nonce: str, max_chars: i
     return head + "\n".join(b for _, b in kept), [aid for aid, _ in kept]
 
 
+def _memory_blocks(conn, case: dict, embedder, nonce: str) -> tuple[str, list[int]]:
+    """Confirmed verdicts on similar past cases. Never for high-severity cases, and never a memory
+    flagged repeat_benign (a pattern confirmed benign suspiciously often)."""
+    if case["severity_id"] >= memory.HIGH_SEVERITY:
+        return "", []
+    rows = [m for m in memory.lookup(conn, case["id"], embedder, limit=3) if not m["repeat_benign"]]
+    blocks = [render_evidence_block(f"memory:{m['memory_id']}", {k: m[k] for k in (
+        "verdict", "notes", "score", "age_days", "case_id")}, nonce) for m in rows]
+    return "\n".join(blocks), [m["memory_id"] for m in rows]
+
+
 def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings: Settings,
-                job_id: int | None = None) -> TriageNote | None:
+                job_id: int | None = None, embedder: memory.Embedder | None = None) -> TriageNote | None:
     """Writes one agent_steps row and, if the note is valid, the case's triage suggestion.
     LLM transport errors propagate so the job is retried."""
     case = conn.execute("SELECT id, severity_id FROM cases WHERE id = %s AND status = 'open'", (case_id,)).fetchone()
@@ -71,7 +83,11 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
     alerts = list(conn.execute(
         "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
         "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, MAX_ALERTS)))[::-1]
-    prompt, shown = _prompt(case, alerts, len(case_alert_ids), secrets.token_hex(12), settings.max_prompt_chars)
+    nonce = secrets.token_hex(12)
+    mem_text, mem_shown = _memory_blocks(conn, case, embedder, nonce)
+    prompt, shown = _prompt(case, alerts, len(case_alert_ids), nonce, settings.max_prompt_chars - len(mem_text))
+    if mem_text:
+        prompt += "\nConfirmed verdicts on similar past cases:\n" + mem_text
 
     spent = conn.execute("SELECT coalesce(sum(input_tokens + output_tokens), 0) AS n FROM agent_steps "
                          "WHERE case_id = %s AND agent = 'triage'", (case_id,)).fetchone()["n"]
@@ -89,6 +105,9 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         foreign = set(note.cited_alert_ids) - set(shown)
         if foreign:
             raise ValueError(f"cites alerts not shown to the model: {sorted(foreign)}")
+        foreign = set(note.cited_memory_ids) - set(mem_shown)
+        if foreign:
+            raise ValueError(f"cites memory not shown to the model: {sorted(foreign)}")
     except (ValidationError, ValueError) as e:
         _step(conn, case_id, job_id, "rejected", shown, res.model, {"error": str(e)[:1000], "raw": res.data}, res,
               prompt)
@@ -120,4 +139,5 @@ def _enqueue_investigate(conn: psycopg.Connection, case_id: int, settings: Setti
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):
     llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx)
-    return lambda conn, job: triage_case(conn, job.case_id, llm, settings, job_id=job.id)
+    embedder = memory.OllamaEmbedder(settings.ollama_url, settings.ollama_embed_model)
+    return lambda conn, job: triage_case(conn, job.case_id, llm, settings, job_id=job.id, embedder=embedder)

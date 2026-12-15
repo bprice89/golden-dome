@@ -179,3 +179,15 @@ def test_recent_investigation_pushes_next_past_cooldown(conn, settings):
     triage_case(conn, cid, FakeLLM(note(ids, "malicious")), settings)
     job = conn.execute("SELECT not_before, now() AS now FROM jobs WHERE kind = 'investigate'").fetchone()
     assert (job["not_before"] - job["now"]).total_seconds() >= settings.investigate_cooldown_s - 5
+
+
+def test_repeat_benign_memory_not_in_prompt(conn, settings):
+    old, _ = _case(conn, settings)
+    mid = memory.confirm_case(conn, old, "benign", "admin shell", actor="x")
+    conn.execute("UPDATE memory SET repeat_benign = true WHERE id = %s", (mid,))
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    cid, ids = _case(conn, settings)
+    conn.execute("UPDATE cases SET status = 'open' WHERE id = %s", (cid,))
+    llm = FakeLLM(report([f"alert:{ids[0]}"]))
+    investigate.investigate_case(conn, cid, llm, Search(), None, settings)
+    assert "memory:" not in llm.calls[0][1]

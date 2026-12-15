@@ -73,7 +73,8 @@ def _gather(conn, case_id: int, search: Search, embedder, severity_id: int, now:
     withheld = severity_id >= memory.HIGH_SEVERITY  # a "benign before" hint must never wave through a serious case
     mem_ev = [] if withheld else [
         Evidence(id=f"memory:{m['memory_id']}", time=now or datetime.now().astimezone(), source="memory",
-                 fields={k: m[k] for k in ("verdict", "notes", "score", "age_days", "case_id")}) for m in mem]
+                 fields={k: m[k] for k in ("verdict", "notes", "score", "age_days", "case_id")})
+        for m in mem if not m["repeat_benign"]]
     evidence = [e for e in alerts + archive + graph + mem_ev if EVIDENCE_ID.match(e.id)]
     return alerts, evidence, mem
 
