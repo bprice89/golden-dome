@@ -256,6 +256,17 @@ def test_nodes_carry_defense_state(mission_settings, tmp_path, conn, settings):
     assert (nodes["gd-ssh"]["defense"], nodes["gd-ssh"]["case_id"]) == ("none", None)
 
 
+@pytest.mark.parametrize("verdict, defense", [("malicious", "judged"), ("suspicious", "judged"),
+                                              ("benign", "cleared"), ("unknown", "detected")])
+def test_shield_only_for_bad_verdicts(mission_settings, tmp_path, conn, settings, verdict, defense):
+    # Gold shield = Golden Dome found something bad. Benign is "cleared"; unknown is still just detected.
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 0), {})], settings)
+    triage_case(conn, 1, FakeLLM(note(ids, verdict)), settings)
+    conn.commit()
+    nodes = {n["name"]: n for n in _client(mission_settings, tmp_path).get("/api/nodes").json()}
+    assert (nodes["gd-dvwa"]["defense"], nodes["gd-dvwa"]["verdict"]) == (defense, verdict)
+
+
 def test_half_written_newer_run_is_incomplete_not_error(mission_settings, tmp_path):
     runs = _run_dir(tmp_path)
     (runs / "20261204T170000Z").mkdir()

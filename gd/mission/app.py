@@ -1,4 +1,5 @@
-"""Mission control web app: GET-only JSON over a read-only DB role, plus static files. Localhost only."""
+"""Mission control web app: GET JSON over a read-only DB role, plus static files, plus one guarded POST
+that closes a case (core role, audited). Localhost only."""
 import functools
 import json
 import statistics
@@ -12,17 +13,24 @@ from psycopg.rows import dict_row
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from gd.cases import close_case
 from gd.config import Settings
 from gd.connectors.wazuh import WazuhConnector
 from gd.mission import queries
 from gd.mission.lab import NODES, LabInspector, LabUnavailable
 from gd.scenarios import s1
 from gd.store import audit
+
+# The one write route (closing a case) accepts only same-page requests: a custom header forces a CORS
+# preflight this app never answers, and the Origin check refuses forms and other sites.
+ORIGINS = {"http://127.0.0.1:8900", "http://localhost:8900"}
+MAX_REASON = 500
 
 STATIC = Path(__file__).parent / "static"
 # Everything is served locally; no inline script, no remote assets, no framing.
@@ -162,8 +170,15 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         with db() as c:
             hot, nc = queries.node_alerts(c), queries.node_cases(c)
 
-        def defense(n):  # none -> detected (open case) -> judged (triage verdict). M4 adds "contained".
-            return "judged" if nc.get(n, {}).get("verdict") else "detected" if n in nc else "none"
+        def defense(n):
+            # none -> detected (open case, no verdict or "unknown") -> judged (malicious/suspicious: the gold
+            # shield) or cleared (benign). M4 adds "contained".
+            v = nc.get(n, {}).get("verdict")
+            if v in ("malicious", "suspicious"):
+                return "judged"
+            if v == "benign":
+                return "cleared"
+            return "detected" if n in nc else "none"
         return _json([{"name": n, "zone": z, "state": ps.get(n, {}).get("state", "unknown"),
                        "status": ps.get(n, {}).get("status", ""), "alerts_15m": hot.get(n, 0),
                        "defense": defense(n), "case_id": nc.get(n, {}).get("case_id"),
@@ -201,7 +216,33 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         with db() as c:
             return _json(queries.attack_paths(c, ips, now=datetime.now(timezone.utc)))
 
+    def _close(case_id: int, reason: str) -> bool:
+        # Reads use the read-only gd_mission role; this route alone connects as the core role to write.
+        with psycopg.connect(settings.pg_dsn, row_factory=dict_row, application_name="gd-mission-close",
+                             connect_timeout=3) as c:
+            return close_case(c, case_id, reason, actor="mission-control")
+
+    async def close(request: Request) -> Response:
+        if request.headers.get("x-gd-action") != "1" or request.headers.get("origin") not in ORIGINS:
+            return _json({"error": "Forbidden", "detail": "close only from the mission control page"}, 403)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        reason = body.get("reason") if isinstance(body, dict) else None
+        # Postgres text can't hold NUL: refuse it here, not as a 502 later.
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_REASON or "\x00" in reason:
+            return _json({"error": "Bad request", "detail": f"a reason (1-{MAX_REASON} chars) is required"}, 400)
+        try:
+            closed = await run_in_threadpool(_close, request.path_params["case_id"], reason)
+        except Exception as e:
+            return _error(e)
+        if not closed:
+            return _json({"error": "Conflict", "detail": "case is not open"}, 409)
+        return _json({"closed": True})
+
     routes = [scoreboard, coverage, nodes, stream, cases, case, step_prompt, paths,
+              Route("/api/case/{case_id:int}/close", close, methods=["POST"]),
               Mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))]
     return Starlette(routes=routes, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]), Middleware(_Headers)])

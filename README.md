@@ -52,7 +52,7 @@ Tests: `make test-unit` (no services), `make test-core` (Postgres + Ollama),
 
 ## Mission control (M2.5)
 
-A live, read-only view of everything above: scoreboard, lab map with attack paths, alert stream, cases,
+A live view of everything above (read-only except closing a case): scoreboard, lab map with attack paths, alert stream, cases,
 and the latest S1 run's coverage (time to detect / time to triage per step). Click a case for its alerts,
 the model's suggestion, every triage run and the exact prompt the model saw.
 
@@ -63,7 +63,8 @@ make s1                        # in another shell, with `make gd-run` running, t
 ```
 
 It connects to Postgres as `gd_mission` (SELECT only), to Wazuh as `gd_reader`, and to the lab VM as
-`gd-inspect`, which can only list containers and lab network members. GET only; localhost only.
+`gd-inspect`, which can only list containers and lab network members. GET only, except one guarded
+POST to close a case (reason required, audited); localhost only.
 Design: `docs/superpowers/specs/2026-12-04-mission-control-v0-design.md`.
 Acceptance (real S1 + local model, ~10 min): `uv run pytest tests/lab/test_mission_live.py -m slow`.
 
@@ -78,7 +79,7 @@ attacks arrives with M4.)
 make attack                    # http://127.0.0.1:8901
 ```
 
-A separate app, so mission control stays read-only. Pick a scenario, ARM, FIRE: it runs the scenario script
+A separate app, so mission control never launches attacks. Pick a scenario, ARM, FIRE: it runs the scenario script
 (today `scenarios/S1/run.sh`) against the lab VM, lights up each kill-chain step as it's recorded, and streams the
 operator log. One run at a time; STOP ends the whole run. It only launches allowlisted scenarios and only from its
 own page (custom header + Origin check), and listens on 127.0.0.1 only.
