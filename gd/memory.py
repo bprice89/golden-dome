@@ -54,8 +54,14 @@ def _profile(conn: psycopg.Connection, case_id: int) -> dict:
 
 
 def _signature(p: dict) -> str:
+    """The "pattern": what fired (techniques, titles) and where (assets)."""
     assets = sorted(e for e in p["entities"] if e.startswith("asset:"))
-    return hashlib.sha256(("|".join(p["techniques"]) + "#" + "|".join(assets)).encode()).hexdigest()
+    parts = ["|".join(p["techniques"]), "|".join(sorted(p["titles"])), "|".join(assets)]
+    return hashlib.sha256("#".join(parts).encode()).hexdigest()
+
+
+def _features(techniques, titles) -> set[str]:
+    return {f"t:{t}" for t in techniques} | {f"r:{t}" for t in titles}
 
 
 def _text(p: dict, notes: str = "") -> str:
@@ -115,8 +121,9 @@ def embed_job(conn: psycopg.Connection, case_id: int, embedder: Embedder) -> Non
 
 def lookup(conn: psycopg.Connection, case_id: int, embedder: Embedder | None, now: datetime | None = None,
            limit: int = 5) -> list[dict]:
-    """Confirmed memories like this case, best first. Score = max(entity overlap share, cosine similarity)
-    x 0.5^(age/30 days); below 0.35 dropped. A missing embed model degrades to entity overlap."""
+    """Confirmed memories like this case, best first. Score = max(entity overlap share x activity Jaccard,
+    cosine similarity) x 0.5^(age/30 days); below 0.35 dropped. A missing embed model degrades to entity
+    overlap."""
     now = now or datetime.now(timezone.utc)
     case = conn.execute("SELECT severity_id FROM cases WHERE id = %s", (case_id,)).fetchone()
     if not case:
@@ -124,9 +131,13 @@ def lookup(conn: psycopg.Connection, case_id: int, embedder: Embedder | None, no
     p = _profile(conn, case_id)
     scores: dict[int, float] = {}
     if p["entities"]:
-        for r in conn.execute("SELECT id, entities FROM memory WHERE case_id <> %s AND entities && %s",
-                              (case_id, p["entities"])):
-            scores[r["id"]] = len(set(r["entities"]) & set(p["entities"])) / len(p["entities"])
+        mine = _features(p["techniques"], p["titles"])
+        for r in conn.execute("SELECT id, entities, techniques, titles FROM memory WHERE case_id <> %s "
+                              "AND entities && %s", (case_id, p["entities"])):
+            # Same machine is not enough: the activity (techniques, alert titles) must match too.
+            theirs = _features(r["techniques"], r["titles"])
+            same = len(mine & theirs) / len(mine | theirs) if mine | theirs else 0.0
+            scores[r["id"]] = len(set(r["entities"]) & set(p["entities"])) / len(p["entities"]) * same
     if embedder is not None:
         try:
             q = _vec(embedder.embed(_text(p)))
@@ -141,8 +152,10 @@ def lookup(conn: psycopg.Connection, case_id: int, embedder: Embedder | None, no
     if not scores:
         return []
     out = []
-    for m in conn.execute("SELECT id, case_id, verdict, notes, confirmed_at, repeat_benign FROM memory "
-                          "WHERE id = ANY(%s)", (list(scores),)):
+    # A flagged pattern taints every memory of it, not only the confirmation that tripped the flag.
+    for m in conn.execute("SELECT id, case_id, verdict, notes, confirmed_at, repeat_benign OR EXISTS ("
+                          "SELECT 1 FROM memory m2 WHERE m2.signature = m.signature AND m2.repeat_benign) "
+                          "AS repeat_benign FROM memory m WHERE id = ANY(%s)", (list(scores),)):
         age = max((now - m["confirmed_at"]).total_seconds() / 86400, 0.0)
         score = scores[m["id"]] * 0.5 ** (age / HALF_LIFE_DAYS)
         if score >= MIN_SCORE:

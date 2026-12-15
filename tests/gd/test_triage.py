@@ -197,3 +197,18 @@ def test_repeat_benign_memory_never_in_prompt(conn, settings):
     llm = FakeLLM(note(ids))
     triage_case(conn, cid, llm, settings)
     assert "memory:" not in llm.calls[0][1]
+
+
+def test_three_real_benign_confirms_keep_all_out_of_prompt(conn, settings):
+    from gd import memory
+    mids = []
+    for i in range(3):
+        ids = ingest_findings(conn, [(falco("gd-dvwa", 200 + i * 120), {})], settings)
+        cid = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+        mids.append(memory.confirm_case(conn, cid, "benign", f"admin shell {i}", actor="a"))
+        conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (cid,))
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 900), {})], settings)
+    cid = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    llm = FakeLLM(note(ids))
+    triage_case(conn, cid, llm, settings)
+    assert "memory:" not in llm.calls[0][1]

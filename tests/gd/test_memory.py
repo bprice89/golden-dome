@@ -151,3 +151,33 @@ def test_ollama_embedder_request():
         return httpx.Response(200, json={"embeddings": [[0.5] * 768]})
     e = memory.OllamaEmbedder("http://x", "nomic-embed-text:v1.5", transport=httpx.MockTransport(handler))
     assert e.embed("hello") == [0.5] * 768 and seen[0].url.path == "/api/embed"
+
+
+def test_repeat_benign_flag_covers_every_memory_of_the_pattern(conn, settings):
+    mids = []
+    for i in range(3):
+        cid = _case(conn, settings, minutes=i * 120)
+        mids.append(memory.confirm_case(conn, cid, "benign", f"n{i}", actor="x"))
+        conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (cid,))
+    conn.execute("UPDATE memory SET confirmed_at = %s", (NOW,))
+    new = _case(conn, settings, minutes=600)
+    got = memory.lookup(conn, new, None, now=NOW)
+    assert sorted(g["memory_id"] for g in got) == sorted(mids) and all(g["repeat_benign"] for g in got)
+
+
+def test_same_asset_different_activity_is_not_a_match(conn, settings):
+    old = _case(conn, settings, attacks=())  # e.g. the confirmed backup: shell, no technique
+    memory.confirm_case(conn, old, "benign", "nightly backup", actor="x")
+    conn.execute("UPDATE memory SET confirmed_at = %s", (NOW,))
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    ids = ingest_findings(conn, [(falco("gd-postgres", 120, title="web child reads secrets", attacks=["T1552.001"]),
+                                  {})], settings)
+    new = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    assert memory.lookup(conn, new, None, now=NOW) == []
+
+
+def test_signature_includes_titles(conn, settings):
+    a = _case(conn, settings, attacks=())
+    ids = ingest_findings(conn, [(falco("gd-postgres", 120, title="something else", attacks=[]), {})], settings)
+    b = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    assert memory._signature(memory._profile(conn, a)) != memory._signature(memory._profile(conn, b))
