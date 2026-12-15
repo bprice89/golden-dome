@@ -21,6 +21,8 @@ class Settings(BaseModel):
     retriage_cooldown_s: int = 60
     case_token_budget: int = Field(30000, gt=0)  # triage tokens per case per budget_window_s
     budget_window_s: int = Field(3600, gt=0)
+    executor_url: str = "http://127.0.0.1:8902"  # VM executor, Lima-forwarded; its key is not a setting
+    executor_timeout_s: float = 10
     ollama_num_ctx: int = 16384     # explicit: the runtime default may silently truncate the prompt
     max_prompt_chars: int = 16000   # escape-heavy text measured ~0.78 tokens/char on qwen3:8b
     initial_lookback_s: int = 3600  # first poll on an empty store
