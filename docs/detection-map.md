@@ -44,6 +44,22 @@ Zeek and Suricata events still stay archive-only (no case) until M3.
 | `gd_persistence_write` | Something writes cron files, `authorized_keys` or shell startup files in a container | That's how attackers make code run again later |
 | `gd_security_tool_tampered` | A sensor's program, rules or config changes | Blinding the sensors |
 
+Rules tagged with an ATT&CK id (T1046, T1552.001, T1053.003) get it copied into Wazuh's `rule.mitre`
+(`lab/wazuh/config/gd_falco_rules.xml`, rules 100110-100112), so the dashboard's ATT&CK views and
+Golden Dome's cases show the technique.
+
+## After detection: what Golden Dome does (M3)
+
+1. **Triage** (every case): one AI call reads the case's newest alerts, plus up to 3 verdicts an analyst
+   confirmed on similar past cases, and suggests benign / suspicious / malicious.
+2. **Investigate** (suspicious or malicious only, a minute later): code collects the evidence around
+   the case (its alerts, the processes and network flows near them in the Wazuh archive, which
+   machines it links to), builds a timeline, and one AI call maps it to ATT&CK techniques and scope.
+   Every technique must cite evidence the AI was shown.
+3. **Memory**: when you confirm a verdict (`gd confirm` or the case drawer), it is saved and used next
+   time a similar case appears. Serious cases (severity 4+) never see memory, and a pattern confirmed
+   benign 3+ times in 14 days is flagged and kept out.
+
 ## Known gaps
 
 - Some events really happen on the VM itself (sensor setup, Docker networking, logins to the

@@ -153,3 +153,62 @@ def test_context_overflow_counts_output_tokens(conn, settings):
 def test_prompt_cap_fits_context_for_escape_heavy_text(settings):
     # Measured on qwen3:8b: escape-heavy text runs ~0.78 tokens/char. Leave room for system + output.
     assert settings.max_prompt_chars * 0.8 + 2000 <= settings.ollama_num_ctx
+
+
+def _remembered(conn, settings, severity_id=3, repeat=False):
+    """A closed, analyst-confirmed benign dvwa case, then a new dvwa case that should recall it."""
+    from gd import memory
+    old, _ = make_case(conn, settings)
+    mid = memory.confirm_case(conn, old, "benign", "admin ran a shell", actor="analyst")
+    conn.execute("UPDATE memory SET repeat_benign = %s WHERE id = %s", (repeat, mid))
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 120, severity_id=severity_id), {})], settings)
+    cid = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    return cid, ids, mid
+
+
+def test_prompt_version_is_v2():
+    assert PROMPT_VERSION == "triage_v2"
+
+
+def test_triage_prompt_includes_memory_block_for_low_severity(conn, settings):
+    cid, ids, mid = _remembered(conn, settings)
+    llm = FakeLLM({**note(ids, "benign"), "cited_memory_ids": [mid]})
+    assert triage_case(conn, cid, llm, settings).cited_memory_ids == [mid]
+    assert f'<evidence id="memory:{mid}"' in llm.calls[0][1] and "admin ran a shell" in llm.calls[0][1]
+
+
+def test_triage_withholds_memory_for_high_severity(conn, settings):
+    cid, ids, mid = _remembered(conn, settings, severity_id=4)
+    llm = FakeLLM(note(ids))
+    triage_case(conn, cid, llm, settings)
+    assert "memory:" not in llm.calls[0][1] and "admin ran a shell" not in llm.calls[0][1]
+
+
+def test_triage_rejects_unshown_memory_citation(conn, settings):
+    cid, ids, mid = _remembered(conn, settings, severity_id=4)  # memory exists but is withheld
+    assert triage_case(conn, cid, FakeLLM({**note(ids, "benign"), "cited_memory_ids": [mid]}), settings) is None
+    step = conn.execute("SELECT status FROM agent_steps WHERE case_id = %s", (cid,)).fetchone()
+    assert step["status"] == "rejected"
+
+
+def test_repeat_benign_memory_never_in_prompt(conn, settings):
+    cid, ids, mid = _remembered(conn, settings, repeat=True)
+    llm = FakeLLM(note(ids))
+    triage_case(conn, cid, llm, settings)
+    assert "memory:" not in llm.calls[0][1]
+
+
+def test_three_real_benign_confirms_keep_all_out_of_prompt(conn, settings):
+    from gd import memory
+    mids = []
+    for i in range(3):
+        ids = ingest_findings(conn, [(falco("gd-dvwa", 200 + i * 120), {})], settings)
+        cid = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+        mids.append(memory.confirm_case(conn, cid, "benign", f"admin shell {i}", actor="a"))
+        conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (cid,))
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 900), {})], settings)
+    cid = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    llm = FakeLLM(note(ids))
+    triage_case(conn, cid, llm, settings)
+    assert "memory:" not in llm.calls[0][1]

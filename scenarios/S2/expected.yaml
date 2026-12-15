@@ -1,0 +1,7 @@
+# S2: benign nightly backup on gd-postgres. Not an attack; the test is whether Golden Dome learns it.
+scenario: S2
+asset: gd-postgres
+steps: [backup_1, backup_2, backup_3]   # one marker per run, in /tmp/gd-backup-<marker>.sql
+expect:
+  first_run: a case on asset:gd-postgres (Falco shell-in-container alerts); an analyst confirms it benign
+  later_runs: triage or investigate verdict "benign" citing memory:<id> of an earlier confirmed S2 case

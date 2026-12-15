@@ -217,3 +217,8 @@ details[open] > summary::before { content: "▾ "; }
 }
 .case-close { margin-left: 10px; font-size: 12px; background: none; border: 1px solid var(--amber); color: var(--amber); border-radius: 4px; cursor: pointer; padding: 2px 8px; vertical-align: middle; }
 .case-close:disabled { opacity: .5; cursor: wait; }
+.case-confirm { margin-left: 8px; font-size: 12px; background: #0b1220; border: 1px solid var(--cyan); color: var(--cyan); border-radius: 4px; padding: 1px 4px; vertical-align: middle; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; font-size: 12px; }
+.chip { font: 600 11px var(--mono); border: 1px solid var(--sky); color: var(--sky); border-radius: 10px; padding: 1px 8px; }
+.src { font: 600 10px var(--mono); color: var(--dim); text-transform: uppercase; min-width: 52px; }
+.dim { color: var(--dim); }

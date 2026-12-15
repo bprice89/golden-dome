@@ -169,6 +169,22 @@ executor, which accepts only a fixed action schema.
 - Time decay on old verdicts. A benign history never suppresses a high-severity
   alert. Repeated benign closes of the same quiet pattern get flagged.
 
+**M3 decisions (2026-12-15)** (plan `docs/superpowers/plans/2026-12-15-m3-investigate-memory.md`):
+
+- Investigate is evidence-gathering code plus one schema-constrained LLM call, not a tool-calling loop.
+  The §7.2 tools are plain read-only functions (`gd/agents/tools.py`) called by code, so log text
+  can't steer what gets fetched. It runs after triage says suspicious or malicious, 60 s later, at
+  most every 5 min per case, with its own 60k-token budget per case.
+- Every technique and citation must point at evidence the model was shown; techniques the sensors
+  already tagged are always kept. The timeline is built by code, not the model.
+- Memory lookup: entity-overlap share or embedding cosine (whichever is higher), x 0.5^(age/30 days),
+  dropped below 0.35. Embeddings: local `nomic-embed-text:v1.5` (768 dims), pinned by digest in
+  `core/versions.env`. Without the embed model, lookup falls back to entity overlap.
+- Cases with severity 4+ never show memory to a model. A memory whose pattern was confirmed benign
+  3+ times in 14 days is flagged `repeat_benign`, audited, and kept out of every prompt.
+- Analysts confirm with `gd confirm` or the case drawer; confirmation needs a verdict and notes.
+- Falco's ATT&CK tags reach Wazuh's `rule.mitre` (rules 100110-100112), so alerts carry techniques.
+
 ### 7.4 Mission control UI
 
 v0 (M2.5) is specified in `2026-12-04-mission-control-v0-design.md`. Target panels: scoreboard (time to detect, time to contain,

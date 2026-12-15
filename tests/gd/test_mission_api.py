@@ -101,7 +101,8 @@ def test_empty_store(client):
 
 def test_scoreboard_counts(client, seeded):
     sb = client.get("/api/scoreboard").json()
-    assert sb["open_cases"] == 1 and sb["queue"]["pending"] == 1 and sb["audit_ok"] is True
+    # pending: the re-triage from the third alert, plus the investigation a malicious verdict queues
+    assert sb["open_cases"] == 1 and sb["queue"]["pending"] == 2 and sb["audit_ok"] is True
 
 
 def test_unknown_case_and_step_404(client):

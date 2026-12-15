@@ -20,6 +20,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from gd.cases import close_case
+from gd.memory import VERDICTS, confirm_case
 from gd.config import Settings
 from gd.connectors.wazuh import WazuhConnector
 from gd.mission import queries
@@ -216,33 +217,60 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         with db() as c:
             return _json(queries.attack_paths(c, ips, now=datetime.now(timezone.utc)))
 
-    def _close(case_id: int, reason: str) -> bool:
-        # Reads use the read-only gd_mission role; this route alone connects as the core role to write.
-        with psycopg.connect(settings.pg_dsn, row_factory=dict_row, application_name="gd-mission-close",
+    def _write(fn, *args):
+        # Reads use the read-only gd_mission role; the write routes alone connect as the core role.
+        with psycopg.connect(settings.pg_dsn, row_factory=dict_row, application_name="gd-mission-write",
                              connect_timeout=3) as c:
-            return close_case(c, case_id, reason, actor="mission-control")
+            return fn(c, *args, actor="mission-control")
 
-    async def close(request: Request) -> Response:
+    def _text(v) -> bool:
+        # Postgres text can't hold NUL: refuse it here, not as a 502 later.
+        return isinstance(v, str) and bool(v.strip()) and len(v) <= MAX_REASON and "\x00" not in v
+
+    async def _guarded_body(request: Request) -> dict | Response:
+        """Write routes answer only the mission control page: custom header plus its own Origin."""
         if request.headers.get("x-gd-action") != "1" or request.headers.get("origin") not in ORIGINS:
-            return _json({"error": "Forbidden", "detail": "close only from the mission control page"}, 403)
+            return _json({"error": "Forbidden", "detail": "only from the mission control page"}, 403)
         try:
             body = await request.json()
         except ValueError:
             body = None
-        reason = body.get("reason") if isinstance(body, dict) else None
-        # Postgres text can't hold NUL: refuse it here, not as a 502 later.
-        if not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_REASON or "\x00" in reason:
+        return body if isinstance(body, dict) else {}
+
+    async def close(request: Request) -> Response:
+        body = await _guarded_body(request)
+        if isinstance(body, Response):
+            return body
+        reason = body.get("reason")
+        if not _text(reason):
             return _json({"error": "Bad request", "detail": f"a reason (1-{MAX_REASON} chars) is required"}, 400)
         try:
-            closed = await run_in_threadpool(_close, request.path_params["case_id"], reason)
+            closed = await run_in_threadpool(_write, close_case, request.path_params["case_id"], reason)
         except Exception as e:
             return _error(e)
         if not closed:
             return _json({"error": "Conflict", "detail": "case is not open"}, 409)
         return _json({"closed": True})
 
+    async def confirm(request: Request) -> Response:
+        body = await _guarded_body(request)
+        if isinstance(body, Response):
+            return body
+        verdict, notes = body.get("verdict"), body.get("notes")
+        if verdict not in VERDICTS or not _text(notes):
+            return _json({"error": "Bad request", "detail": f"verdict one of {', '.join(VERDICTS)} and notes "
+                                                            f"(1-{MAX_REASON} chars) are required"}, 400)
+        try:
+            mid = await run_in_threadpool(_write, confirm_case, request.path_params["case_id"], verdict, notes)
+        except Exception as e:
+            return _error(e)
+        if mid is None:
+            return _json({"error": "Conflict", "detail": "case is not open, or already confirmed"}, 409)
+        return _json({"memory_id": mid})
+
     routes = [scoreboard, coverage, nodes, stream, cases, case, step_prompt, paths,
               Route("/api/case/{case_id:int}/close", close, methods=["POST"]),
+              Route("/api/case/{case_id:int}/confirm", confirm, methods=["POST"]),
               Mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))]
     return Starlette(routes=routes, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]), Middleware(_Headers)])
