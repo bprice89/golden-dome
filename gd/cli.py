@@ -1,11 +1,12 @@
 """`gd cases` lists cases; `gd case <id>` shows one case's alerts and agent steps; `gd close <id> --reason`;
-`gd confirm <id> --verdict --notes` saves an analyst verdict to case memory."""
+`gd confirm <id> --verdict --notes` saves an analyst verdict to case memory; `gd s2-check [run_dir]`."""
 import argparse
 import sys
+from pathlib import Path
 
 from gd.cases import FRESH_SQL, close_case
+from gd.config import ROOT, load_settings
 from gd.memory import VERDICTS, confirm_case
-from gd.config import load_settings
 from gd.store.db import connect
 
 SEV = {1: "info", 2: "low", 3: "med", 4: "high", 5: "crit"}
@@ -51,6 +52,19 @@ def _case(conn, case_id: int) -> int:
     return 0
 
 
+def _s2_check(conn, run: str | None) -> int:
+    from gd.scenarios import s2
+    runs = sorted((ROOT / "runs" / "S2").glob("*/steps.jsonl"))
+    path = Path(run) if run else (runs[-1].parent if runs else None)
+    if path is None or not (path / "steps.jsonl").is_file():
+        print("no S2 run found (make s2 first)", file=sys.stderr)
+        return 1
+    r = s2.check(conn, s2.load_run(path))
+    print(f"run {path.name}: case {r['case_id']} verdict {r['verdict']} by {r['by']} "
+          f"cited memory {r['cited_memory']} recognized: {str(r['recognized']).lower()}")
+    return 0 if r["recognized"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gd")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -63,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     confirm.add_argument("id", type=int)
     confirm.add_argument("--verdict", required=True, choices=VERDICTS)
     confirm.add_argument("--notes", required=True, help="why: what this activity is")
+    sub.add_parser("s2-check", help="was the newest S2 run recognized from memory?").add_argument(
+        "run", nargs="?", help="runs/S2/<ts> (default: newest)")
     args = p.parse_args(argv)
     if args.cmd == "close" and not args.reason.strip():
         print("closing a case needs a reason", file=sys.stderr)
@@ -71,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
         print("confirming a verdict needs notes", file=sys.stderr)
         return 2
     with connect(load_settings()) as conn:
+        if args.cmd == "s2-check":
+            return _s2_check(conn, args.run)
         if args.cmd == "confirm":
             mid = confirm_case(conn, args.id, args.verdict, args.notes, actor="cli")
             conn.commit()

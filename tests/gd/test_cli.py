@@ -89,3 +89,15 @@ class _noop:
 
     def __exit__(self, *a):
         return False
+
+
+def test_s2_check_reports_run(conn, settings, tmp_path, capsys):
+    import json
+    ingest_findings(conn, [(falco("gd-postgres", 0, message="sh -c pg_dumpall > /tmp/gd-backup-abcdef.sql"), {})],
+                    settings)
+    conn.commit()
+    (tmp_path / "steps.jsonl").write_text(json.dumps({"name": "backup_1", "start": "2026-12-04T10:00:00Z",
+                                                      "end": "2026-12-04T10:00:05Z", "marker": "abcdef"}) + "\n")
+    assert cli.main(["s2-check", str(tmp_path)]) == 1  # no benign verdict citing S2 memory yet
+    out = capsys.readouterr().out
+    assert "case 1 verdict None" in out and "recognized: false" in out
