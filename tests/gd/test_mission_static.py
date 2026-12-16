@@ -77,3 +77,19 @@ def test_bottom_tabs_and_agents_panel():
         assert f'id="{id_}"' in html, id_
     js = _js()
     assert '"/api/agents"' in js and "renderAgents" in js and "gd.bottomTab" in js
+
+
+def test_agent_lanes_never_show_frozen_relative_time():
+    # Lanes re-render only on data change, so "12s ago" would freeze; rows use the absolute time.
+    js = _js()
+    body = js[js.index("function laneItem"):js.index("function renderAgents")]
+    assert "ago(" not in body and "fmtTime(x.at)" in body
+
+
+def test_saved_tab_name_checked_as_own_key():
+    # "toString" in TABS is true via the prototype: a bad saved value must fall back, not break page load.
+    assert "Object.hasOwn(TABS, name)" in _js()
+
+
+def test_respond_header_shows_waiting_actions():
+    assert "waiting_actions" in _js() and "queued" in _js()

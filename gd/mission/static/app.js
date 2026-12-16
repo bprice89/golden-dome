@@ -374,7 +374,7 @@ function laneItem(x) {
   if (x.kind === "action") { text = `○ case ${x.case_id} · ${x.label} · waiting for you`; cls = "wait"; }
   else if (x.kind === "job") { text = `◐ case ${x.case_id} · running`; cls = "run"; }
   else {
-    text = `● case ${x.case_id} · ${x.verdict || x.status} · ${fmtTok(x.tokens)} tok · ${ago(Date.parse(x.at))}`;
+    text = `● case ${x.case_id} · ${x.verdict || x.status} · ${fmtTok(x.tokens)} tok · ${fmtTime(x.at)}`;
     if (x.error) text += ` · ${x.error}`;
     cls = BAD_STEP.has(x.status) ? "bad" : "";
   }
@@ -389,13 +389,14 @@ function renderAgents(lanes) {
   if (!changed("p-agents", lanes)) return;
   $("agents").replaceChildren(...lanes.map((l) => el("div", { class: "lane" },
     el("div", { class: "lh" }, l.agent,
-      el("small", {}, `${l.pending} waiting · ${l.running} running · ${fmtTok(l.tokens_1h)} tok/1h`)),
+      el("small", {}, (l.waiting_actions != null ? `${l.waiting_actions} waiting for you · ` : "") +
+        `${l.pending} queued · ${l.running} running · ${fmtTok(l.tokens_1h)} tok/1h`)),
     el("div", { class: "items" }, ...(l.items.length ? l.items.map(laneItem) : [el("div", { class: "empty" }, "idle")])))));
 }
 
 const TABS = { agents: "p-agents", s1: "p-s1" };
 function showTab(name) {
-  if (!(name in TABS)) name = "agents";
+  if (!Object.hasOwn(TABS, name)) name = "agents";
   for (const [t, panel] of Object.entries(TABS)) {
     $(panel).hidden = t !== name;
     $(`tab-${t}`).setAttribute("aria-selected", String(t === name));

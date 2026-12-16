@@ -180,10 +180,11 @@ def test_agents_lanes(client, conn, seeded):
     # seeded: one ok triage step (verdict malicious) on case 1.
     conn.execute("UPDATE alerts SET injection_flags = '{ignore_previous}' WHERE id = %s", (seeded[0],))
     conn.execute("INSERT INTO jobs (kind, case_id, status) VALUES ('investigate', 1, 'running'), "
-                 "('respond', 1, 'dead')")
+                 "('respond', 1, 'dead'), ('respond', 1, 'done')")
     conn.execute("INSERT INTO agent_steps (case_id, agent, status, output, created_at) VALUES "
                  "(1, 'respond', 'rejected', NULL, now() - interval '1 minute'), "
-                 "(1, 'respond', 'error', '{\"error\": \"<b>boom</b>\"}', now())")
+                 "(1, 'respond', 'error', '{\"error\": \"<b>boom</b>\"}', now()), "
+                 "(1, 'investigate', 'error', '{}', now())")
     conn.execute("INSERT INTO actions (case_id, kind, target, rationale, proposed_by, status) VALUES "
                  "(1, 'isolate_container', 'gd-dvwa<script>', 'r', 'agent', 'proposed'), "
                  "(1, 'block_ip', '10.0.0.9', 'r', 'agent', 'executed')")
@@ -194,7 +195,10 @@ def test_agents_lanes(client, conn, seeded):
     want = conn.execute("SELECT count(*) AS n FROM jobs WHERE kind = 'triage' AND status = 'pending'").fetchone()["n"]
     assert t["pending"] == want and t["tokens_1h"] == step["tokens"]
     assert i["running"] == 1 and (i["items"][0]["kind"], i["items"][0]["case_id"]) == ("job", 1)
-    assert r["running"] == 0 and r["pending"] == 0  # a dead job is neither
+    assert r["running"] == 0 and r["pending"] == 0  # dead and done jobs are neither
+    assert r["waiting_actions"] == 1 and "waiting_actions" not in t
+    bad = next(x for x in i["items"] if x["kind"] == "step")
+    assert bad["status"] == "error" and bad["error"] is None
     assert r["items"][0]["kind"] == "action" and r["items"][0]["label"] == "isolate_container gd-dvwa<script>"
     assert [x["status"] for x in r["items"][1:]] == ["error", "rejected"]  # newest first
     assert r["items"][1]["error"] == "<b>boom</b>" and r["items"][2]["error"] is None
@@ -208,3 +212,14 @@ def test_agents_caps_and_keeps_live_items_first(client, conn, seeded):
     conn.commit()
     items = client.get("/api/agents").json()[1]["items"]
     assert len(items) == 5 and items[0]["kind"] == "job"
+
+
+def test_respond_lane_counts_waiting_actions_past_the_cap(client, conn, seeded):
+    for n in range(7):
+        conn.execute("INSERT INTO actions (case_id, kind, target, rationale, proposed_by, status) "
+                     "VALUES (1, 'block_ip', %s, 'r', 'agent', 'proposed')", (f"10.0.0.{n}",))
+    conn.execute("INSERT INTO jobs (kind, case_id, status) VALUES ('respond', 1, 'running')")
+    conn.execute("INSERT INTO agent_steps (case_id, agent, status) VALUES (1, 'respond', 'ok')")
+    conn.commit()
+    r = client.get("/api/agents").json()[2]
+    assert r["waiting_actions"] == 7 and len(r["items"]) == 5 and all(x["kind"] == "action" for x in r["items"])

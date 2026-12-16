@@ -116,8 +116,12 @@ def agent_lanes(conn: psycopg.Connection, limit: int = 5) -> list[dict]:
             f"AND cardinality(a.injection_flags) > 0) AS injected "
             f"FROM agent_steps s WHERE s.agent = %s ORDER BY s.created_at DESC, s.id DESC LIMIT %s",
             (agent, limit)).fetchall()
-        lanes.append({"agent": agent, "pending": q["pending"], "running": q["running"], "tokens_1h": int(tok),
-                      "items": items[:limit]})
+        lane = {"agent": agent, "pending": q["pending"], "running": q["running"], "tokens_1h": int(tok),
+                "items": items[:limit]}
+        if agent == "respond":  # all of them: the rows stop at `limit`
+            lane["waiting_actions"] = conn.execute(
+                "SELECT count(*) AS n FROM actions WHERE status = 'proposed'").fetchone()["n"]
+        lanes.append(lane)
     return lanes
 
 
