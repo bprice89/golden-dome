@@ -368,3 +368,47 @@ def test_laptop_user_cannot_read_agent_key_or_enroll():
            "\"echo \\\"OSSEC A:'gd-probe'\\\" | timeout 8 openssl s_client -quiet -connect gd-wazuh-relay:1515\"",
            check=False)
     assert "OSSEC K:" not in r.stdout, "laptop enrolled a new agent"
+
+
+def test_hop_heals_after_isolate_and_undo():
+    """Undoing an isolate reconnects gd-corp at the same IP (executor); the watcher must restore the route."""
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    ssh = _nets("gd-ssh")["gd-internal"]
+    docker("network disconnect gd-corp gd-laptop")
+    try:
+        assert _probe("gd-laptop", ssh, 22).returncode == 1, "isolated laptop still reaches gd-ssh"
+    finally:
+        docker("network connect --ip 172.21.250.10 gd-corp gd-laptop")
+    for _ in range(20):
+        if _probe("gd-laptop", ssh, 22).returncode == 0:
+            break
+        vm("sleep 1")
+    assert _probe("gd-laptop", ssh, 22).returncode == 0, "hop not restored after reconnect"
+
+
+@pytest.mark.parametrize("target", ["gd-laptop", "gd-ssh"])
+def test_executor_isolate_undo_restores_and_hop_heals(target):
+    """Through the signed executor: the laptop comes back at its pinned IPs, gd-ssh (dynamic) just reconnects."""
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    from gd.actions import client
+    from gd.config import load_settings
+    s = load_settings()
+    before = _nets(target)
+    a = {"id": 990100 + len(target), "kind": "isolate_container", "target": target, "params": {}}
+    ok, res = client.send(s, a, "do")
+    assert ok, res
+    a["result"] = res
+    ok, res = client.send(s, a, "undo")
+    assert ok, res
+    after = _nets(target)
+    assert set(after) == set(before)
+    if target == "gd-laptop":
+        assert after == before, f"laptop IPs changed: {before} -> {after}"
+    ssh = _nets("gd-ssh")["gd-internal"]
+    for _ in range(20):
+        if _probe("gd-laptop", ssh, 22).returncode == 0:
+            break
+        vm("sleep 1")
+    assert _probe("gd-laptop", ssh, 22).returncode == 0, "hop not restored"

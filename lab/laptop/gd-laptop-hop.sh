@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The S6 pivot path, laptop -> gd-ssh:22 only. `apply` sets it once; `watch` (the systemd unit) re-applies it
-# whenever gd-ssh or gd-laptop starts, since a restart drops routes and a recreated gd-ssh loses the key.
+# when a container starts or joins a network: restarts and reconnects drop routes, a new gd-ssh loses the key.
 set -euo pipefail
 STATE=/var/lib/gd-laptop
 LAPTOP_IP=172.21.250.10
@@ -41,8 +41,10 @@ case "${1:-}" in
     # own process: inside `f || ...` bash ignores set -e, which would let a half-applied hop pass.
     since=$(date +%s)
     "$0" apply || echo "[hop] apply failed; will retry on next start" >&2
-    docker events --since "$since" --filter type=container --filter event=start \
-      --filter container=gd-ssh --filter container=gd-laptop --format '{{.Actor.Attributes.name}}' |
+    # Network connects (e.g. undoing an isolate) carry a container id, not a name, so any start/connect
+    # re-applies; apply is idempotent and cheap.
+    docker events --since "$since" --filter type=container --filter type=network \
+      --filter event=start --filter event=connect --format '{{.Type}}' |
     while read -r _; do "$0" apply || echo "[hop] apply failed; will retry on next start" >&2; done
     exit 1 ;;  # docker events ended (daemon restart): systemd restarts the watcher
   *) echo "usage: $0 apply|watch" >&2; exit 2 ;;

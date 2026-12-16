@@ -32,7 +32,11 @@ class FakeDocker:
 
     def inspect(self, name):
         c = self._get(name)
-        return {"Id": c["Id"], "State": {"Paused": c["paused"]}, "NetworkSettings": {"Networks": {n: {} for n in c["nets"]}}}
+        ips, pinned = c.get("ips", {}), c.get("pinned", {})
+        return {"Id": c["Id"], "State": {"Paused": c["paused"]},
+                "NetworkSettings": {"Networks": {
+                    n: {"IPAddress": ips.get(n, ""), "IPAMConfig": {"IPv4Address": pinned[n]} if n in pinned else None}
+                    for n in c["nets"]}}}
 
     def disconnect(self, net, name):
         if net in self.slow_disconnect:
@@ -45,9 +49,13 @@ class FakeDocker:
         self._get(name)["nets"].discard(net)
         self.calls.append(("disconnect", net, name))
 
-    def connect(self, net, name):
+    def connect(self, net, name, ip=None):
         self._get(name)["nets"].add(net)
-        self.calls.append(("connect", net, name))
+        held = {c.get("ips", {}).get(net) for n, c in self.c.items() if n != name and net in c["nets"]}
+        if ip and ip in held:  # real docker refuses an address another endpoint holds
+            raise ex.DockerError(f"Address already in use: {ip}")
+        self._get(name)["nets"].add(net)
+        self.calls.append(("connect", net, name, ip))
 
     def pause(self, name):  # real docker refuses to pause a paused container
         c = self._get(name)
@@ -193,6 +201,7 @@ def test_bad_json_400(box):
 def test_lists_match_gate():
     from gd.actions import policy
     assert ex.LAB_CONTAINERS == policy.LAB_CONTAINERS and ex.LAB_SUBNETS == policy.LAB_SUBNETS
+    assert ex.RESERVED_IPS == policy.RESERVED_IPS
 
 
 def test_partial_isolate_failure_reports_what_changed_and_retry_completes(box):
@@ -267,3 +276,50 @@ def test_file_state_missing_is_empty_but_corrupt_refuses_to_start(tmp_path):
     bad.write_text('{"7": {"targ')
     with pytest.raises(ValueError):
         ex.FileState(str(bad))
+
+
+def test_undo_isolate_reconnects_with_the_same_ip(box):
+    # The laptop's fixed IP is what the S6 hop and scorer pin; a fresh dynamic IP would break both.
+    ips = {"gd-corp": "172.21.250.10", "gd-attacker": "172.19.250.10"}
+    box.docker.c["gd-laptop"] = {"Id": "fed789" + "0" * 58, "nets": {"gd-corp", "gd-attacker"}, "paused": False,
+                                 "ips": ips, "pinned": dict(ips)}
+    code, out = box.send(req(target="gd-laptop"))
+    assert code == 200 and sorted(out["result"]["networks"]) == ["gd-attacker", "gd-corp"]
+    code, _ = box.send(req(target="gd-laptop", op="undo"))
+    assert code == 200
+    assert ("connect", "gd-corp", "gd-laptop", "172.21.250.10") in box.docker.calls
+    assert ("connect", "gd-attacker", "gd-laptop", "172.19.250.10") in box.docker.calls
+
+
+def test_undo_isolate_dynamic_ip_reconnects_unpinned(box):
+    # gd-ssh's IP is dynamic: once freed it may be taken, so undo must not pin it (that would fail forever).
+    box.docker.c["gd-ssh"]["ips"] = {"gd-internal": "172.18.0.5"}
+    assert box.send(req(target="gd-ssh"))[0] == 200
+    box.docker.c["gd-redis"] = {"Id": "aaa" + "0" * 61, "nets": {"gd-internal"}, "paused": False,
+                                "ips": {"gd-internal": "172.18.0.5"}}  # took the freed address
+    code, out = box.send(req(target="gd-ssh", op="undo"))
+    assert code == 200 and ("connect", "gd-internal", "gd-ssh", None) in box.docker.calls
+
+
+def test_undo_isolate_old_record_without_ips(box):
+    box.ex.state.put(7, {"target": "gd-dvwa", "networks": ["gd-dmz"]})  # written before ips were recorded
+    box.docker.c["gd-dvwa"]["nets"].discard("gd-dmz")
+    assert box.send(req(op="undo"))[0] == 200
+    assert ("connect", "gd-dmz", "gd-dvwa", None) in box.docker.calls
+
+
+def test_partial_isolate_retry_keeps_recorded_ips(box):
+    ips = {"gd-corp": "172.21.250.10", "gd-attacker": "172.19.250.10"}
+    box.docker.c["gd-laptop"] = {"Id": "fed789" + "0" * 58, "nets": {"gd-corp", "gd-attacker"}, "paused": False,
+                                 "ips": ips, "pinned": dict(ips)}
+    box.docker.fail_disconnect.add("gd-corp")  # gd-attacker goes first (sorted), then gd-corp fails
+    assert box.send(req(target="gd-laptop"))[0] != 200
+    assert box.send(req(target="gd-laptop"))[0] == 200  # retry: gd-attacker no longer in inspect
+    assert box.send(req(target="gd-laptop", op="undo"))[0] == 200
+    assert ("connect", "gd-attacker", "gd-laptop", "172.19.250.10") in box.docker.calls
+
+
+@pytest.mark.parametrize("ip", ["172.21.250.2", "172.21.0.1", "172.21.255.255"])
+def test_block_ip_refuses_relay_and_corp_gateway(box, ip):
+    code, _ = box.send(req(kind="block_ip", target="gd-ssh", params={"ip": ip}, aid=13))
+    assert code == 400

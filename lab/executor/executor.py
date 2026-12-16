@@ -20,9 +20,11 @@ from urllib.parse import quote
 
 # Must match gd/actions/policy.py and lab/compose/lab.yml (tests check both).
 LAB_CONTAINERS = frozenset({"gd-kali", "gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-cve", "gd-ssh", "gd-redis",
-                            "gd-postgres"})
+                            "gd-postgres", "gd-laptop"})
 LAB_SUBNETS = {"gd-attacker": ("172.19.0.0/16", "172.19.0.1"), "gd-dmz": ("172.20.0.0/16", "172.20.0.1"),
-               "gd-internal": ("172.18.0.0/16", "172.18.0.1")}
+               "gd-internal": ("172.18.0.0/16", "172.18.0.1"), "gd-corp": ("172.21.0.0/16", "172.21.0.1")}
+# Lab plumbing that block_ip must never hit: the S6 laptop's Wazuh relay (lab/compose/laptop.yml).
+RESERVED_IPS = frozenset({"172.21.250.2"})
 KINDS = ("isolate_container", "pause_container", "block_ip", "kill_process")
 SKEW_S = 30
 MAX_TTL_S = 60
@@ -129,8 +131,11 @@ class Docker:
     def disconnect(self, net: str, name: str) -> None:
         self._call("POST", f"/networks/{quote(net)}/disconnect", {"Container": name})
 
-    def connect(self, net: str, name: str) -> None:
-        self._call("POST", f"/networks/{quote(net)}/connect", {"Container": name})
+    def connect(self, net: str, name: str, ip: str | None = None) -> None:
+        body: dict = {"Container": name}
+        if ip:  # reconnect at the old address: fixed IPs (the S6 laptop's) are pinned by routes and scoring
+            body["EndpointConfig"] = {"IPAMConfig": {"IPv4Address": ip}}
+        self._call("POST", f"/networks/{quote(net)}/connect", body)
 
     def pause(self, name: str) -> None:
         self._call("POST", f"/containers/{quote(name)}/pause")
@@ -144,6 +149,8 @@ def _lab_ip(ip) -> str:
         addr = ipaddress.IPv4Address(ip if isinstance(ip, str) else "")
     except ValueError:
         raise Refused(f"not an IPv4 address: {ip!r}")
+    if str(addr) in RESERVED_IPS:
+        raise Refused(f"{ip} is lab plumbing (reserved)")
     for cidr, gw in LAB_SUBNETS.values():
         net = ipaddress.IPv4Network(cidr)
         if addr in net and addr not in (net.network_address, net.broadcast_address, ipaddress.IPv4Address(gw)):
@@ -214,18 +221,24 @@ class Executor:
 
     def _do_isolate_container(self, target, params, aid):
         # Retry-safe: networks cut by an earlier (failed or unanswered) attempt stay on the record.
-        done = set((self.state.get(aid) or {}).get("networks") or [])
-        nets = sorted(self._lab_nets(target))  # outside the try: a missing container is a 404, not a partial
+        prev = self.state.get(aid) or {}
+        done = set(prev.get("networks") or [])
+        ips = dict(prev.get("ips") or {})  # pinned addresses only, so undo reconnects there (dynamic ones may be taken)
+        info = self.docker.inspect(target)["NetworkSettings"]["Networks"]  # a missing container is a 404
+        nets = sorted(set(info) & set(LAB_SUBNETS))
         try:
             for n in nets:
                 # Record before acting: a call that times out after docker did it must still be undone.
                 done.add(n)
-                self.state.put(aid, {"target": target, "networks": sorted(done)})
+                pinned = (info[n].get("IPAMConfig") or {}).get("IPv4Address")
+                if pinned:
+                    ips[n] = pinned
+                self.state.put(aid, {"target": target, "networks": sorted(done), "ips": ips})
                 self.docker.disconnect(n, target)
         except Exception as e:
-            self.state.put(aid, {"target": target, "networks": sorted(done)})
+            self.state.put(aid, {"target": target, "networks": sorted(done), "ips": ips})
             raise PartialFailure(f"{type(e).__name__}: {e}", {"networks": sorted(done)})
-        self.state.put(aid, {"target": target, "networks": sorted(done)})
+        self.state.put(aid, {"target": target, "networks": sorted(done), "ips": ips})
         return {"networks": sorted(done)}
 
     def _undo_isolate_container(self, target, params, aid):
@@ -236,8 +249,9 @@ class Executor:
         want = [n for n in rec.get("networks") or [] if n in LAB_SUBNETS]
         have = self._lab_nets(target)
         todo = [n for n in want if n not in have]
+        ips = rec.get("ips") or {}
         for n in todo:
-            self.docker.connect(n, target)
+            self.docker.connect(n, target, ips.get(n))
         return {"reconnected": todo}
 
     def _paused(self, target: str) -> bool:
