@@ -1,0 +1,20 @@
+{
+  "hostname": "lima-gd-lab",
+  "output": "12:10:19.480045240: Error Privileged pod container started (container=c pod=escalate ns=acme-web image=docker.io/library/acme-status privileged=true)",
+  "output_fields": {
+    "container.id": "aa515fd796f6",
+    "container.image.repository": "docker.io/library/acme-status",
+    "container.name": "c",
+    "container.privileged": true,
+    "evt.time": 1797441019480045240,
+    "k8s.ns.name": "acme-web",
+    "k8s.pod.name": "escalate",
+    "proc.pid": 117452,
+    "proc.vpid": 1
+  },
+  "priority": "Error",
+  "rule": "gd_k8s_privileged_pod",
+  "source": "syscall",
+  "tags": ["T1610", "container", "gd", "k8s"],
+  "time": "2026-12-16T17:10:19.480045240Z"
+}

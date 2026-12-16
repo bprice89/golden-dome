@@ -1,0 +1,14 @@
+{
+  "message": "Privileged containers are not allowed.",
+  "policy": "disallow-privileged-containers",
+  "rule": "validation",
+  "priority": "",
+  "status": "fail",
+  "severity": "high",
+  "category": "Pod Security",
+  "scored": true,
+  "properties": {"cel.validationIndex": "0", "process": "background scan"},
+  "resource": {"apiVersion": "v1", "kind": "Pod", "name": "escalate", "namespace": "acme-web", "uid": "b508b852-0513-4fcc-9a65-f0a2d86ebae6"},
+  "creationTimestamp": "2026-12-16T17:10:18.791856476Z",
+  "source": "KyvernoValidatingPolicy"
+}

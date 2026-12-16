@@ -1,0 +1,11 @@
+{
+  "time": 1797441000000,
+  "type": "LOGIN_ERROR",
+  "realmId": "acme",
+  "clientId": "console",
+  "userId": "f1e2d3c4-b5a6-7890-1234-567890abcdef",
+  "sessionId": null,
+  "ipAddress": "203.0.113.42",
+  "error": "invalid_user_credentials",
+  "details": {"username": "jsmith", "auth_method": "openid-connect", "grant_type": "password"}
+}
