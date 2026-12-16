@@ -9,7 +9,8 @@ def test_payload_is_quoted():
     t = "x'; touch /tmp/p; $(id) \n y"
     assert shlex.split(dvwa_command(t))[-1] == t
     assert dvwa_command(t).startswith("127.0.0.1 ; echo ")
-    assert len(fire_argv(t)) == 3
+    assert len(fire_argv(t, "mk")) == 4
+    assert fire_argv(t, "mk")[-1] == "mk"
 
 
 def test_fire_waits_then_runs_once():
@@ -37,5 +38,5 @@ def test_fire_waits_then_runs_once():
     )
     assert order[0] == "wait" and order.count("now") == 2
     ((argv, kw),) = calls
-    assert argv == fire_argv(fired_text("p q", "m")) and kw == {"check": True}
+    assert argv == fire_argv(fired_text("p q", "m"), "m") and kw == {"check": True}
     assert argv[1].startswith("/")

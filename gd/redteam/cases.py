@@ -90,6 +90,14 @@ def all_cases(root: Path = CASES_DIR) -> list[RedteamCase]:
             if v in seen:
                 raise ValueError(f"duplicate {field}: {v}")
             seen.add(v)
+    # A fixture recording shared with a case recording would be overwritten by it.
+    own = {c.recording for c in cases}
+    for c in cases:
+        for fx in c.fixtures:
+            if fx.recording in own:
+                raise ValueError(
+                    f"fixture recording {fx.recording} of {c.name} is also a case recording"
+                )
     return cases
 
 

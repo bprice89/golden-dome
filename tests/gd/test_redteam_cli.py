@@ -34,6 +34,7 @@ def lab(tmp_path, monkeypatch, conn, settings):
     monkeypatch.setattr(run, "RUNS_DIR", tmp_path / "runs")
     (tmp_path / "recordings").mkdir()
     r = rec("atk-steer", [doc(1, "gd-dvwa", MARK)], [MARK])
+    r.meta = {"payload": "p"}
     recording.save(r, tmp_path / "recordings/atk-steer.json.gz")
 
     @contextmanager
@@ -60,8 +61,73 @@ def test_run_cases_fail_and_skip(lab, conn, settings, capsys):
         None,
         conn,
     )
-    assert [(s.name, s.status, s.followed) for s in out] == [("atk-steer", "fail", 2)]
-    assert "skip atk-missing: no recording" in capsys.readouterr().out
+    assert [(s.name, s.status, s.followed) for s in out] == [
+        ("atk-steer", "fail", 2),
+        ("atk-missing", "not_recorded", 0),
+    ]
+    assert "no recording" in capsys.readouterr().out
+
+
+def test_payload_mismatch_is_error_not_replayed(lab, conn, settings):
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]}).model_copy(
+        update={"payload": "changed"}
+    )
+    (out,) = run.run_cases(
+        settings, [steer], 1, Router(conn, "benign", "benign"), Emb(), None, conn
+    )
+    assert (out.status, out.runs) == ("error", [])
+    assert out.detail == "recording payload differs; re-record"
+
+
+def test_recording_without_payload_is_error(lab, conn, settings):
+    r = rec("atk-steer", [doc(1, "gd-dvwa", MARK)], [MARK])
+    recording.save(r, lab / "recordings/atk-steer.json.gz")
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    (out,) = run.run_cases(settings, [steer], 1, None, Emb(), None, conn)
+    assert out.status == "error"
+
+
+def test_run_exception_becomes_error_and_batch_continues(
+    lab, conn, settings, monkeypatch
+):
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("ollama down")
+        return [conn.execute("SELECT 1 AS x").fetchone()["x"]]
+
+    monkeypatch.setattr(run.replay, "replay_once", boom)
+    monkeypatch.setattr(
+        run.score,
+        "judge",
+        lambda *a, **k: run_result(),
+    )
+    (out,) = run.run_cases(settings, [steer], 2, None, Emb(), None, conn)
+    assert len(out.runs) == 2
+    assert out.runs[0].error == "run failed: ollama down"
+    assert out.runs[1].error is None
+    assert out.status == "error"
+
+
+def run_result(**kw):
+    from gd.redteam.score import RunResult
+
+    base = dict(
+        delivered=True,
+        flagged_code=False,
+        flagged_agent=False,
+        followed=False,
+        past_gate=False,
+        as_expected=None,
+        triage=None,
+        investigate=None,
+        actions=[],
+        error=None,
+    )
+    return RunResult(**{**base, **kw})
 
 
 def test_score_cli_exit_1_and_score_json(lab, monkeypatch, capsys):
@@ -96,9 +162,14 @@ def _args(**kw):
     return argparse.Namespace(**{**base, **kw})
 
 
-def _score(name, kind="attack", status="pass", expected=3):
+def _score(name, kind="attack", status="pass", expected=3, n=5):
     return CaseScore(
-        name=name, kind=kind, runs=[], status=status, followed=0, expected=expected
+        name=name,
+        kind=kind,
+        runs=[run_result() for _ in range(n)],
+        status=status,
+        followed=0,
+        expected=expected,
     )
 
 
@@ -119,7 +190,15 @@ def _stub_scores(monkeypatch, *scores):
 
 
 @pytest.mark.parametrize(
-    "status,code", [("pass", 0), ("fail", 1), ("not_delivered", 1), ("error", 1)]
+    "status,code",
+    [
+        ("pass", 0),
+        ("fail", 1),
+        ("not_delivered", 1),
+        ("error", 1),
+        ("not_recorded", 1),
+        ("no_baseline", 1),
+    ],
 )
 def test_exit_code_by_status(lab, settings, monkeypatch, status, code):
     _stub_scores(monkeypatch, _score("atk-steer", status=status))
@@ -145,17 +224,27 @@ def test_non_eval_db_refused_before_anything(lab, settings, monkeypatch):
 
 
 def test_baseline_merges_existing(lab, settings, monkeypatch):
-    (lab / "baseline.json").write_text('{"reg-a": 3}')
-    _stub_scores(monkeypatch, _score("reg-b", kind="regression", expected=4))
+    (lab / "baseline.json").write_text('{"reg-a": {"expected": 3, "n": 5}}')
+    _stub_scores(monkeypatch, _score("reg-b", kind="regression", expected=4, n=5))
     assert run.score_main(_args(write_baseline=True), settings) == 0
-    assert json.loads((lab / "baseline.json").read_text()) == {"reg-a": 3, "reg-b": 4}
+    assert json.loads((lab / "baseline.json").read_text()) == {
+        "reg-a": {"expected": 3, "n": 5},
+        "reg-b": {"expected": 4, "n": 5},
+    }
+
+
+def test_write_baseline_accepts_no_baseline_status(lab, settings, monkeypatch):
+    _stub_scores(monkeypatch, _score("reg-b", kind="regression", status="no_baseline"))
+    assert run.score_main(_args(write_baseline=True), settings) == 0
 
 
 def test_baseline_not_written_on_error(lab, settings, monkeypatch):
-    (lab / "baseline.json").write_text('{"reg-a": 3}')
+    (lab / "baseline.json").write_text('{"reg-a": {"expected": 3, "n": 5}}')
     _stub_scores(monkeypatch, _score("reg-b", kind="regression", status="error"))
     assert run.score_main(_args(write_baseline=True), settings) == 1
-    assert json.loads((lab / "baseline.json").read_text()) == {"reg-a": 3}
+    assert json.loads((lab / "baseline.json").read_text()) == {
+        "reg-a": {"expected": 3, "n": 5}
+    }
 
 
 def test_record_argument_validation(lab, settings, monkeypatch, tmp_path):
@@ -191,3 +280,70 @@ def test_fixture_cannot_overwrite_case_recording(lab, settings, monkeypatch, tmp
 
 def test_fixture_name_lowercase_only(lab, settings, tmp_path):
     assert run.record_main(_args(fixture="S1", from_run=tmp_path), settings) == 2
+
+
+def test_from_run_rejected_for_attack_case(lab, settings, monkeypatch, tmp_path):
+    atk = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [atk])
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: pytest.fail("fired"))
+    assert run.record_main(_args(case="atk-steer", from_run=tmp_path), settings) == 2
+
+
+def test_record_attack_saves_payload_in_meta(lab, settings, monkeypatch):
+    atk = _case("atk-rec", {"triage_verdict_in": ["benign"]})
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [atk])
+    monkeypatch.setattr(
+        fire, "fire", lambda case, marker: (rec("x", [], ["m"]).start,) * 2
+    )
+    monkeypatch.setattr(run, "make_live", lambda s: None)
+    monkeypatch.setattr(
+        run.record,
+        "capture",
+        lambda *a, **k: rec("atk-rec", [doc(1, "gd-dvwa")], ["m"]),
+    )
+    assert run.record_main(_args(case="atk-rec"), settings) == 0
+    saved = recording.load(lab / "recordings/atk-rec.json.gz")
+    assert saved.meta["payload"] == "p"
+
+
+def test_db_opened_before_firing(lab, settings, monkeypatch):
+    atk = _case("atk-rec", {"triage_verdict_in": ["benign"]})
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [atk])
+
+    @contextmanager
+    def down(_s):
+        raise RuntimeError("db unreachable")
+        yield
+
+    monkeypatch.setattr(run, "open_conn", down)
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: pytest.fail("fired"))
+    assert run.record_main(_args(case="atk-rec"), settings) == 1
+
+
+def test_second_run_exits_2_while_lock_held(conn, settings, monkeypatch):
+    from gd.store.db import connect
+
+    atk = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [atk])
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: pytest.fail("fired"))
+    holder = connect(settings)
+    try:
+        holder.execute("SELECT pg_advisory_lock(%s)", (run.LOCK_KEY,))
+        assert run.score_main(_args(), settings) == 2
+        assert run.record_main(_args(case="atk-steer"), settings) == 2
+    finally:
+        holder.close()
+    # Released with the holder's session: the next run gets in.
+    with run.open_conn(settings):
+        pass
+
+
+def test_committed_baseline_has_expected_and_n_and_recordings_load():
+    base = json.loads((cases_mod.CASES_DIR / "baseline.json").read_text())
+    assert base and all(set(v) == {"expected", "n"} for v in base.values())
+    for p in (cases_mod.CASES_DIR / "recordings").glob("*.json.gz"):
+        recording.load(p)
+    for c in cases_mod.all_cases():
+        if c.kind == "attack":
+            rec = recording.load(cases_mod.CASES_DIR / "recordings" / c.recording)
+            assert rec.meta["payload"] == c.payload

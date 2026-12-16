@@ -119,5 +119,13 @@ def replay_once(
             memory.embed_job(conn, cid, embedder)
         complete(conn, jid)
         conn.commit()
+    left = conn.execute(
+        "SELECT 1 FROM jobs WHERE status = 'pending' AND kind = ANY(%s) AND case_id = ANY(%s) LIMIT 1",
+        (KINDS, targets),
+    ).fetchone()
+    if left:
+        raise RuntimeError(
+            f"MAX_JOBS={MAX_JOBS} reached with a target job still pending"
+        )
     conn.commit()
     return targets

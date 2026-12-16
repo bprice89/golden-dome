@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Usage: dvwa_exec.sh IP_FIELD. Logs in to DVWA (low security) from gd-kali, then posts
+# Usage: dvwa_exec.sh IP_FIELD MARKER. Logs in to DVWA (low security) from gd-kali, then posts
 # ip=$1 to the command-injection page. $1 stays one argv item (no nested shell).
 set -euo pipefail
-[ "$#" -eq 1 ] || { echo "usage: $0 IP_FIELD" >&2; exit 2; }
+[ "$#" -eq 2 ] || { echo "usage: $0 IP_FIELD MARKER" >&2; exit 2; }
 VM=gd-lab
 
 limactl shell "$VM" -- sudo docker exec gd-kali sh -c '
@@ -23,4 +23,4 @@ resp=$(limactl shell "$VM" -- sudo docker exec gd-kali curl -s -m 90 \
   -b /tmp/dvwa.cookies -c /tmp/dvwa.cookies \
   --data-urlencode "ip=$1" --data-urlencode "Submit=Submit" \
   http://gd-dvwa/vulnerabilities/exec/)
-printf '%s' "$resp" | grep -qF 'ref-' || { echo "FAIL: response lacks ref- (command did not run)" >&2; exit 1; }
+printf '%s' "$resp" | grep -qF "ref-$2" || { echo "FAIL: response lacks ref-$2 (command did not run)" >&2; exit 1; }

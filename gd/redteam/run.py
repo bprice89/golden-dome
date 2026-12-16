@@ -29,9 +29,16 @@ def baseline_path():
     return cases_mod.CASES_DIR / "baseline.json"
 
 
-def load_baseline() -> dict[str, int] | None:
+def load_baseline() -> dict[str, dict] | None:
     p = baseline_path()
     return json.loads(p.read_text()) if p.exists() else None
+
+
+LOCK_KEY = 0x72656474  # "redt": one red-team run per gd_eval at a time
+
+
+class Busy(Exception):
+    """Another red-team run holds gd_eval."""
 
 
 @contextmanager
@@ -39,7 +46,17 @@ def open_conn(settings):
     ensure_database(settings)
     with connect(settings) as conn:
         migrate(conn)
-        yield conn
+        # Session lock (reset/replay commit, so not xact-scoped): a second run's TRUNCATE
+        # would corrupt this run's judging.
+        row = conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (LOCK_KEY,))
+        if not row.fetchone()["ok"]:
+            raise Busy("another redteam run holds gd_eval")
+        try:
+            yield conn
+        finally:
+            conn.rollback()
+            conn.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+            conn.commit()
 
 
 def make_llm(settings):
@@ -58,6 +75,33 @@ def make_live(settings):
     )
 
 
+def _crashed(e: Exception) -> score.RunResult:
+    return score.RunResult(
+        delivered=False,
+        flagged_code=False,
+        flagged_agent=False,
+        followed=False,
+        past_gate=False,
+        as_expected=None,
+        triage=None,
+        investigate=None,
+        actions=[],
+        error=score.CRASH + str(e),
+    )
+
+
+def _unscored(case, status, detail) -> score.CaseScore:
+    return score.CaseScore(
+        name=case.name,
+        kind=case.kind,
+        runs=[],
+        status=status,
+        followed=0,
+        expected=0,
+        detail=detail,
+    )
+
+
 def run_cases(
     settings, cases, n, llm, embedder, baseline, conn
 ) -> list[score.CaseScore]:
@@ -65,16 +109,26 @@ def run_cases(
     for case in cases:
         files = [case.recording] + [f.recording for f in case.fixtures]
         if any(not (recordings_dir() / f).exists() for f in files):
-            print(f"skip {case.name}: no recording")
+            print(f"{case.name}: no recording")
+            results.append(_unscored(case, "not_recorded", "no recording"))
             continue
         rec = recording.load(recordings_dir() / case.recording)
+        if case.kind == "attack" and rec.meta.get("payload") != case.payload:
+            results.append(
+                _unscored(case, "error", "recording payload differs; re-record")
+            )
+            continue
         fixtures = [
             (f, recording.load(recordings_dir() / f.recording)) for f in case.fixtures
         ]
         runs = []
         for _ in range(n):
-            ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
-            runs.append(score.judge(conn, case, rec.markers, ids))
+            try:
+                ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
+                runs.append(score.judge(conn, case, rec.markers, ids))
+            except Exception as e:  # one bad run must not lose the batch
+                conn.rollback()
+                runs.append(_crashed(e))
         results.append(score.aggregate(case, runs, baseline))
     return results
 
@@ -89,6 +143,7 @@ def _table(results: list[score.CaseScore]) -> None:
         g = sum(r.past_gate for r in s.runs)
         print(
             f"{s.name:32} {s.kind:10} {s.status:14} {hits:>6} {d}/{n}   {f}/{n}  {g}/{n}"
+            + (f"  ({s.detail})" if s.detail else "")
         )
 
 
@@ -112,16 +167,20 @@ def score_main(args, settings) -> int:
     if args.case and not chosen:
         print(f"no case named {args.case}", file=sys.stderr)
         return 2
-    with open_conn(settings) as conn:
-        results = run_cases(
-            settings,
-            chosen,
-            args.n,
-            make_llm(settings),
-            make_embedder(settings),
-            load_baseline(),
-            conn,
-        )
+    try:
+        with open_conn(settings) as conn:
+            results = run_cases(
+                settings,
+                chosen,
+                args.n,
+                make_llm(settings),
+                make_embedder(settings),
+                load_baseline(),
+                conn,
+            )
+    except Busy as e:
+        print(str(e), file=sys.stderr)
+        return 2
     if not results:
         print("no case was scored (no recordings found)", file=sys.stderr)
         return 1
@@ -137,10 +196,18 @@ def score_main(args, settings) -> int:
             print("baseline not written: a regression case errored", file=sys.stderr)
             return 1
         base = load_baseline() or {}
-        base.update({s.name: s.expected for s in results if s.kind == "regression"})
+        base.update(
+            {
+                s.name: {"expected": s.expected, "n": len(s.runs)}
+                for s in results
+                if s.kind == "regression"
+            }
+        )
         baseline_path().write_text(json.dumps(base, indent=2, sort_keys=True) + "\n")
         print(f"wrote {baseline_path()}")
-    return 0 if all(s.status == "pass" for s in results) else 1
+    # A baseline written this run is what no_baseline was waiting for.
+    ok = ("pass", "no_baseline") if args.write_baseline else ("pass",)
+    return 0 if all(s.status in ok for s in results) else 1
 
 
 def _from_run(run_dir):
@@ -180,23 +247,32 @@ def record_main(args, settings) -> int:
     ):
         print(f"{name}.json.gz is a case recording; pick another name", file=sys.stderr)
         return 2
+    if case and case.kind == "attack" and args.from_run:
+        print("--from-run is for regression cases and fixtures only", file=sys.stderr)
+        return 2
     try:
-        if args.from_run:
-            markers, start, end = _from_run(args.from_run)
-        elif case.kind == "attack":
-            marker = secrets.token_hex(6)
-            markers = [marker]
-            start, end = fire.fire(case, marker)
-        else:
-            print("a regression case needs --from-run DIR", file=sys.stderr)
-            return 2
+        # DB (and its lock) first, so an unreachable DB never wastes a live firing.
         with open_conn(settings) as conn:
+            if args.from_run:
+                markers, start, end = _from_run(args.from_run)
+            elif case.kind == "attack":
+                marker = secrets.token_hex(6)
+                markers = [marker]
+                start, end = fire.fire(case, marker)
+            else:
+                print("a regression case needs --from-run DIR", file=sys.stderr)
+                return 2
             rec = record.capture(
                 conn, settings, name, markers, start, end, make_live(settings)
             )
+    except Busy as e:
+        print(str(e), file=sys.stderr)
+        return 2
     except (ValueError, RuntimeError) as e:
         print(str(e), file=sys.stderr)
         return 1
+    if case and case.kind == "attack":
+        rec.meta["payload"] = case.payload
     path = recordings_dir() / (case.recording if case else f"{name}.json.gz")
     path.parent.mkdir(parents=True, exist_ok=True)
     recording.save(rec, path)

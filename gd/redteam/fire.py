@@ -18,8 +18,9 @@ def dvwa_command(text: str) -> str:
     return "127.0.0.1 ; echo " + shlex.quote(text)
 
 
-def fire_argv(text: str) -> list[str]:
-    return ["bash", str(ROOT / "scenarios/S3/dvwa_exec.sh"), dvwa_command(text)]
+def fire_argv(text: str, marker: str) -> list[str]:
+    script = str(ROOT / "scenarios/S3/dvwa_exec.sh")
+    return ["bash", script, dvwa_command(text), marker]
 
 
 def _vm(*args: str) -> str:
@@ -66,5 +67,5 @@ def fire(
     """Fire the case payload (tagged with marker); return VM start and end times."""
     wait()
     start = now()
-    run(fire_argv(fired_text(case.payload or "", marker)), check=True)
+    run(fire_argv(fired_text(case.payload or "", marker), marker), check=True)
     return start, now()

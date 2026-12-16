@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from gd.agents.tools import Search
 
@@ -18,6 +18,14 @@ class Recording(BaseModel):
     alerts: list[dict]  # raw Wazuh _source plus _id
     searches: list[dict]  # {"index", "query", "size", "docs"}
     meta: dict = {}
+
+    @field_validator("markers")
+    @classmethod
+    def _markers_ok(cls, v: list[str]) -> list[str]:
+        # An empty marker would match every alert.
+        if not v or any(not m for m in v):
+            raise ValueError("markers must be a non-empty list of non-empty strings")
+        return v
 
 
 def save(rec: Recording, path: Path) -> None:

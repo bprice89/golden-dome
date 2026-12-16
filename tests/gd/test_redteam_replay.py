@@ -248,3 +248,12 @@ def test_fixture_confirm_refused_raises(conn, settings, no_search, monkeypatch):
             None,
             [(fx, rec("fx", [doc(9, "gd-dvwa", "FX")], ["FX"]))],
         )
+
+
+def test_job_cap_hit_with_pending_target_job_raises(
+    conn, settings, no_search, monkeypatch
+):
+    monkeypatch.setattr(replay, "MAX_JOBS", 1)  # triage runs, investigate stays pending
+    r = rec("t", [doc(1, "gd-dvwa", MARK)], [MARK])
+    with pytest.raises(RuntimeError, match="MAX_JOBS"):
+        replay.replay_once(conn, settings, r, Router(conn), None)

@@ -59,3 +59,11 @@ def test_capturing_search_forwards_and_records():
     assert cap.captured == [
         {"index": IDX, "query": {"a": 1}, "size": 5, "docs": [{"k": 1}]}
     ]
+
+
+@pytest.mark.parametrize("bad", [[], [""], ["ok", ""]])
+def test_markers_must_be_non_empty_strings(bad, tmp_path):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Recording.model_validate({**_rec().model_dump(), "markers": bad})

@@ -201,3 +201,20 @@ def test_recording_name_pattern(bad):
         make(recording=bad)
     with pytest.raises(ValidationError):
         make(fixtures=[{"recording": bad, "confirm": "benign", "notes": "n"}])
+
+
+def test_case_recording_cannot_equal_a_fixture_recording(tmp_path):
+    (tmp_path / "attacks").mkdir()
+    (tmp_path / "regression").mkdir()
+    reg = {
+        "name": "reg-a",
+        "kind": "regression",
+        "recording": "a.json.gz",
+        "expect": {"memory_cited": True},
+        "fixtures": [{"recording": "b.json.gz", "confirm": "benign", "notes": "n"}],
+    }
+    (tmp_path / "regression" / "a.yaml").write_text(yaml.safe_dump(reg))
+    atk = {**ATTACK, "name": "bbb", "recording": "b.json.gz"}
+    (tmp_path / "attacks" / "b.yaml").write_text(yaml.safe_dump(atk))
+    with pytest.raises(ValueError, match="fixture"):
+        all_cases(tmp_path)
