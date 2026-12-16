@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in for the mail client's "open attachment" helper: runs the attachment and waits while it is open.
+bash "$1"

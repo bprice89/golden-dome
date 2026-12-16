@@ -27,7 +27,7 @@ from gd.config import Settings
 from gd.connectors.wazuh import WazuhConnector
 from gd.mission import queries
 from gd.mission.lab import NODES, LabInspector, LabUnavailable
-from gd.scenarios import s1, s5
+from gd.scenarios import s1, s5, s6
 from gd.store import audit
 
 # The one write route (closing a case) accepts only same-page requests: a custom header forces a CORS
@@ -74,7 +74,8 @@ class _Headers:
 
 
 def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: WazuhConnector | None = None,
-               runs_dir: Path | None = None, s5_runs_dir: Path | None = None, send=None) -> Starlette:
+               runs_dir: Path | None = None, s5_runs_dir: Path | None = None,
+               s6_runs_dir: Path | None = None, send=None) -> Starlette:
     send = send or executor_client.send  # tests inject a fake executor
     def db():
         return psycopg.connect(settings.mission_dsn, row_factory=dict_row, autocommit=True,
@@ -96,12 +97,15 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
     audit_cache: dict = {}
 
     # Each scenario maps to its expected-detections loader, runs dir, and the substitutions its queries need.
-    # S1 subs the DVWA internal IP; S5 subs the node IP. Agents score any scenario off the one common format.
+    # S1 subs the DVWA internal IP; S5 the node IP; S6 the laptop IP. Agents score any scenario off the one common format.
     SCEN = {
         "S1": {"expected": s1.load_expected, "runs": runs_dir or s1.RUNS_DIR,
                "subs": lambda run: {"dvwa_ip": s1.load_dvwa_ip(run) or lab.addresses()["gd-internal"]["gd-dvwa"]}},
         "S5": {"expected": s5.load_expected, "runs": s5_runs_dir or s5.RUNS_DIR,
                "subs": lambda run: {"node_ip": s5.load_node_ip(run) or ""}},
+        "S6": {"expected": s6.load_expected, "runs": s6_runs_dir or s6.RUNS_DIR,
+               # A blank IP would match any host's login; a run without one scores the pivot as missed.
+               "subs": lambda run: {"laptop_ip": s6.load_laptop_ip(run) or "<no laptop_ip>"}},
     }
     # One lock per scenario: a hung scoring pass on one scenario must not 502 a poll of the other.
     cov_locks = {k: threading.Lock() for k in SCEN}

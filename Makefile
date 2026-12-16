@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -89,8 +89,21 @@ s1:
 s5:
 	bash scenarios/S5/run.sh
 
+# SCEN=S5 (default) or SCEN=S6.
+SCEN ?= S5
 box-score:
-	uv run python -m gd.cli s5-score
+	uv run python -m gd.cli $(subst S,s,$(SCEN))-score
+
+# S6 laptop box: gd-laptop (Wazuh agent + osquery) on gd-corp, one hop to gd-ssh:22. Needs lab-up and wazuh-up.
+laptop-up:
+	limactl shell $(VM) -- sudo bash /mnt/lab/laptop/laptop-up.sh
+
+laptop-down:
+	limactl shell $(VM) -- sudo bash /mnt/lab/laptop/laptop-down.sh
+
+# S6 attack chain (needs make laptop-up). make box-score SCEN=S6 prints the scored run.
+s6:
+	bash scenarios/S6/run.sh
 
 # Benign nightly backup on gd-postgres; s2-check scores the newest run (or RUN=runs/S2/<ts>).
 s2:

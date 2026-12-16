@@ -311,3 +311,43 @@ def test_coverage_scenario_s5(mission_settings, tmp_path):
 def test_coverage_unknown_scenario_errors(mission_settings, tmp_path):
     r = _client(mission_settings, tmp_path).get("/api/coverage?scenario=S9")
     assert r.status_code == 502 and "scenario" in r.json()["detail"].lower()
+
+
+class FakeWazuhS6:
+    """Finds the S6 lateral_movement step (gd-ssh accepts the laptop's key) 2 s after its start."""
+    def search(self, index, query, size=1):
+        if "Accepted publickey for labuser from 172.21.250.10" in json.dumps(query):
+            return [{"_id": "s6e", "@timestamp": "2026-12-16T16:04:02.000Z"}]
+        return []
+
+
+def test_coverage_scenario_s6(mission_settings, tmp_path):
+    names = ["initial_access", "persistence", "credential_access", "command_and_control", "lateral_movement"]
+    d = tmp_path / "20261216T160000Z"
+    d.mkdir()
+    (d / "steps.jsonl").write_text("".join(json.dumps(
+        {"name": n, "start": f"2026-12-16T16:0{i}:00.000Z", "end": f"2026-12-16T16:0{i}:05.000Z",
+         "marker": f"m{i}"}) + "\n" for i, n in enumerate(names)))
+    (d / "laptop_ip").write_text("172.21.250.10\n")
+    app = create_app(mission_settings, FakeLab(), FakeWazuhS6(), s6_runs_dir=tmp_path)
+    j = TestClient(app, base_url="http://127.0.0.1").get("/api/coverage?scenario=S6").json()
+    assert (j["run"], j["caught"], j["total"]) == ("20261216T160000Z", 1, 5)
+    last = j["steps"][4]
+    assert (last["name"], last["host"], last["detected"], last["ttd_s"]) == ("lateral_movement", "gd-ssh", True, 2.0)
+
+
+def test_coverage_s6_without_laptop_ip_never_matches_any_login(mission_settings, tmp_path):
+    names = ["initial_access", "persistence", "credential_access", "command_and_control", "lateral_movement"]
+    d = tmp_path / "20261216T160000Z"
+    d.mkdir()
+    (d / "steps.jsonl").write_text("".join(json.dumps(
+        {"name": n, "start": f"2026-12-16T16:0{i}:00.000Z", "end": f"2026-12-16T16:0{i}:05.000Z",
+         "marker": f"m{i}"}) + "\n" for i, n in enumerate(names)))
+
+    class AnyLogin:  # matches a blank pin ("... from "), which any host's login would satisfy
+        def search(self, index, query, size=1):
+            return [{"_id": "x", "@timestamp": "2026-12-16T16:04:02.000Z"}] \
+                if '"Accepted publickey for labuser from "' in json.dumps(query) else []
+    app = create_app(mission_settings, FakeLab(), AnyLogin(), s6_runs_dir=tmp_path)
+    j = TestClient(app, base_url="http://127.0.0.1").get("/api/coverage?scenario=S6").json()
+    assert j["steps"][4]["detected"] is False

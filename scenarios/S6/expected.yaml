@@ -1,0 +1,63 @@
+# S6 expected detections; schema and windows as S1 (gd/scenarios/s1.py). Rules 1003xx: gd_laptop_rules.xml.
+# osquery items come from the laptop's own agent. Steps 1, 2, 4 match the run's marker; step 3 is window + rule (fixed paths); step 5 pins the laptop's IP.
+id: S6
+steps:
+  - name: initial_access
+    technique: T1566.001
+    host: gd-laptop
+    explain: "A phishing email delivers an 'invoice' that is really a script. Opening the attachment runs it: the mail client's opener spawns a shell."
+    expect_any:
+      - index: alerts
+        agent_name: gd-laptop
+        location_contains: osquery
+        field_equals: {rule.id: "100301"}
+        text_contains: "{marker}"
+
+  - name: persistence
+    technique: T1053.003
+    host: gd-laptop
+    explain: "The payload makes sure it comes back: a crontab line and a desktop autostart entry that re-run it at login and every few minutes."
+    expect_any:
+      - index: alerts
+        agent_name: gd-laptop
+        location_contains: osquery
+        field_equals: {rule.id: "100302"}
+        text_contains: "{marker}"
+
+  - name: credential_access
+    technique: T1552.004
+    host: gd-laptop
+    explain: "The attacker reads the user's SSH private key and the browser's saved-password store. The key is what opens the next machine."
+    expect_any:
+      - index: alerts
+        agent_name: gd-laptop
+        location_contains: osquery
+        field_equals: {rule.id: "100303"}
+      - index: alerts
+        field_equals: {rule.id: "100310"}
+
+  - name: command_and_control
+    technique: T1071
+    host: gd-laptop
+    explain: "A shell on the laptop holds open a connection to the attacker's machine and checks in every few seconds: the beacon."
+    expect_any:
+      - index: alerts
+        agent_name: gd-laptop
+        location_contains: osquery
+        field_equals: {rule.id: "100304"}
+        text_contains: "{marker}"
+      - index: alerts
+        agent_name: gd-laptop
+        location_contains: osquery
+        field_equals: {rule.id: "100306"}
+        text_contains: "{marker}"
+
+  - name: lateral_movement
+    technique: T1021.004
+    host: gd-ssh
+    explain: "With the stolen key, the attacker logs into the internal ssh server from the laptop: no password needed, and they are inside."
+    expect_any:
+      # Pinning the laptop's source IP rules out any other host's ssh login in this step's window.
+      - index: alerts
+        location_contains: gd-hosts/gd-ssh
+        text_contains: "Accepted publickey for labuser from {laptop_ip}"

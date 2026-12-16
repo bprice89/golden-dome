@@ -285,11 +285,14 @@ def test_run_sh_hold_waits_for_the_file(tmp_path):
     assert "holding after initial_access" in out and out.rstrip().endswith("after") and "holding after other" not in out
 
 
-def test_default_scenarios_has_s1_and_s5():
+def test_default_scenarios_has_s1_s5_and_s6():
     from gd.attack.app import default_scenarios
     from gd.config import ROOT
     sc = default_scenarios()
-    assert set(sc) == {"S1", "S5"}
+    assert set(sc) == {"S1", "S5", "S6"}
+    assert sc["S6"]["script"] == ROOT / "scenarios" / "S6" / "run.sh"
+    assert [st["name"] for st in sc["S6"]["steps"]] == [
+        "initial_access", "persistence", "credential_access", "command_and_control", "lateral_movement"]
     assert sc["S5"]["script"] == ROOT / "scenarios" / "S5" / "run.sh"
     assert [st["name"] for st in sc["S5"]["steps"]] == [
         "initial_access", "credential_access", "discovery", "privilege_escalation", "escape_to_node"]

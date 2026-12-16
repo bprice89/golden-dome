@@ -1,0 +1,52 @@
+# S6 laptop box: a simulated employee laptop on its own LAN (gd-corp) plus the internet side (gd-attacker).
+# Not on gd-internal: gd-laptop-hop (lab/laptop/) routes laptop -> gd-ssh:22 only. See lab/laptop/laptop.md.
+name: gdlaptop
+
+networks:
+  corp:
+    name: gd-corp
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: gd-corp }
+    ipam: { config: [{ subnet: 172.21.0.0/16, gateway: 172.21.0.1 }] }
+  attacker: { name: gd-attacker, external: true }
+  wazuh: { name: gd-wazuh, external: true }
+
+services:
+  laptop:
+    build:
+      context: ./laptop
+      args:
+        OSQUERY_VERSION: ${OSQUERY_VERSION}
+        OSQUERY_DEB_SHA256: ${OSQUERY_DEB_SHA256}
+        WAZUH_AGENT_APT_VERSION: ${WAZUH_AGENT_APT_VERSION}
+    container_name: gd-laptop
+    hostname: gd-laptop
+    restart: unless-stopped
+    depends_on: [wazuh-relay]
+    # Fixed IPs sit high in each /16 so dynamically addressed lab containers never take them; the hop
+    # rules and the scorer's source-IP pin use the corp one.
+    networks:
+      corp: { ipv4_address: 172.21.250.10 }
+      attacker: { ipv4_address: 172.19.250.10 }
+    # osqueryd (root) maps sockets to processes by reading other users' /proc/<pid>/fd links, which needs
+    # ptrace-read. alice's processes run with no effective capabilities, so this doesn't reach her.
+    cap_add: [SYS_PTRACE]
+    volumes:
+      - /var/lib/gd-laptop/home:/home  # seeded by laptop-up.sh; the VM's auditd watches the key files here
+      - /mnt/lab/sensors/osquery:/etc/osquery:ro
+      - /mnt/lab/sensors/wazuh-agent/laptop-ossec.conf:/var/ossec/etc/ossec.conf:ro
+      - /var/lib/gd-laptop/agent/client.keys:/var/ossec/etc/client.keys:ro  # root:wazuh 0640, issued by laptop-up
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x osqueryd && grep -q \"^status='connected'\" /var/ossec/var/run/wazuh-agentd.state"]
+      interval: 5s
+      retries: 12
+
+  # The laptop's only way to the Wazuh manager: agent events (1514), nothing else on gd-wazuh.
+  wazuh-relay:
+    build: ./wazuh-relay
+    container_name: gd-wazuh-relay
+    hostname: gd-wazuh-relay
+    restart: unless-stopped
+    networks:
+      corp: { ipv4_address: 172.21.250.2 }
+      wazuh: {}

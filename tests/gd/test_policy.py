@@ -72,12 +72,28 @@ def test_duplicate_open_action_rejected(conn, settings):
     assert policy.check(conn, c, _p()) is None
 
 
+def _pinned_nets(f):
+    nets = yaml.safe_load((ROOT / f).read_text())["networks"]
+    return {n["name"]: (n["ipam"]["config"][0]["subnet"], n["ipam"]["config"][0]["gateway"])
+            for n in nets.values() if not n.get("external")}
+
+
 def test_subnets_match_compose():
-    nets = yaml.safe_load((ROOT / "lab/compose/lab.yml").read_text())["networks"]
-    pinned = {n["name"]: (n["ipam"]["config"][0]["subnet"], n["ipam"]["config"][0]["gateway"]) for n in nets.values()}
-    assert pinned == policy.LAB_SUBNETS
+    # The lab's networks plus the S6 laptop's LAN (gd-corp).
+    assert {**_pinned_nets("lab/compose/lab.yml"), **_pinned_nets("lab/compose/laptop.yml")} == policy.LAB_SUBNETS
 
 
 def test_containers_match_compose():
-    svcs = yaml.safe_load((ROOT / "lab/compose/lab.yml").read_text())["services"]
-    assert {s["container_name"] for s in svcs.values()} == policy.LAB_CONTAINERS
+    # Lab boxes plus the S6 laptop. The laptop's Wazuh relay is plumbing, not something to contain.
+    names = set()
+    for f in ("lab/compose/lab.yml", "lab/compose/laptop.yml"):
+        names |= {s["container_name"] for s in yaml.safe_load((ROOT / f).read_text())["services"].values()}
+    assert names - {"gd-wazuh-relay"} == policy.LAB_CONTAINERS
+
+
+def test_laptop_actions_allowed(conn, settings):
+    c = _case(conn, settings)
+    assert policy.check(conn, c, _p(target="gd-laptop")) is None
+    assert policy.check(conn, c, _p(kind="block_ip", target="gd-ssh", ip="172.21.250.10")) is None
+    for ip in ("172.21.0.1", "172.21.0.0", "172.21.255.255", "172.21.250.2"):  # gateway, net, bcast, relay
+        assert "172.21" in (policy.check(conn, c, _p(kind="block_ip", target="gd-ssh", ip=ip)) or ""), ip

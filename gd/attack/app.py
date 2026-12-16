@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 
 from gd.config import ROOT
 from gd.mission.app import _Headers
-from gd.scenarios import s1, s5
+from gd.scenarios import s1, s5, s6
 
 PORT = 8901
 STATIC = Path(__file__).parent / "static"
@@ -41,6 +41,9 @@ def default_scenarios() -> dict:
         "S5": {"title": "Breakout box: web RCE -> steal SA token -> read secrets -> privileged pod -> node root",
                "script": ROOT / "scenarios" / "S5" / "run.sh", "runs": s5.RUNS_DIR,
                "steps": _steps(s5.load_expected())},
+        "S6": {"title": "Laptop box: phish -> persistence -> steal SSH key -> beacon -> pivot to internal SSH",
+               "script": ROOT / "scenarios" / "S6" / "run.sh", "runs": s6.RUNS_DIR,
+               "steps": _steps(s6.load_expected())},
     }
 
 
