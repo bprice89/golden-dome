@@ -56,4 +56,33 @@
     <description>Falco: $(rule) ($(priority))</description>
     <mitre><id>T1053.003</id></mitre>
   </rule>
+
+  <!-- S5 box (Kubernetes) rules. -->
+  <rule id="100113" level="7">
+    <if_sid>100103</if_sid>
+    <field name="tags">T1613</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1613</id></mitre>
+  </rule>
+
+  <rule id="100114" level="10">
+    <if_sid>100102</if_sid>
+    <field name="tags">T1528</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1528</id></mitre>
+  </rule>
+
+  <rule id="100115" level="10">
+    <if_sid>100102</if_sid>
+    <field name="tags">T1610</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1610</id></mitre>
+  </rule>
+
+  <rule id="100116" level="12">
+    <if_sid>100101</if_sid>
+    <field name="tags">T1611</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1611</id></mitre>
+  </rule>
 </group>

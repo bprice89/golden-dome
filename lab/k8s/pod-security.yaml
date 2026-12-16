@@ -1,0 +1,55 @@
+# Kyverno pod-security policies (ValidatingPolicy, CEL: Kyverno 1.20 no longer runs the older ClusterPolicy type).
+# __ACTION__ is Audit (report only, the default) or Deny (block), set by box-up.sh / box-mode.sh.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-privileged-containers
+  annotations: { policies.kyverno.io/category: Pod Security, policies.kyverno.io/severity: high }
+spec:
+  validationActions: [__ACTION__]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions: [{ key: kubernetes.io/metadata.name, operator: NotIn, values: [kube-system, kyverno, policy-reporter] }]
+    resourceRules:
+      - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
+  validations:
+    - message: "Privileged containers are not allowed."
+      expression: >-
+        object.spec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) ||
+        !c.securityContext.privileged) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.privileged) || !c.securityContext.privileged))
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-host-namespaces
+  annotations: { policies.kyverno.io/category: Pod Security, policies.kyverno.io/severity: high }
+spec:
+  validationActions: [__ACTION__]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions: [{ key: kubernetes.io/metadata.name, operator: NotIn, values: [kube-system, kyverno, policy-reporter] }]
+    resourceRules:
+      - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
+  validations:
+    - message: "Sharing the host's PID, IPC or network namespace is not allowed."
+      expression: >-
+        !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC) &&
+        !(has(object.spec.hostNetwork) && object.spec.hostNetwork)
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-host-path
+  annotations: { policies.kyverno.io/category: Pod Security, policies.kyverno.io/severity: high }
+spec:
+  validationActions: [__ACTION__]
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions: [{ key: kubernetes.io/metadata.name, operator: NotIn, values: [kube-system, kyverno, policy-reporter] }]
+    resourceRules:
+      - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
+  validations:
+    - message: "hostPath volumes are not allowed."
+      expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))"

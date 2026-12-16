@@ -110,6 +110,29 @@ systemctl daemon-reload
 systemctl enable gd-zeek.service
 if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet gd-zeek.service; then systemctl restart gd-zeek.service; fi
 
+# Falco names k8s pods only if it starts after the node's containerd socket exists. On a VM reboot the box
+# auto-restarts (restart: unless-stopped) but box-up may not run, and Falco (boot) can win the race. A path
+# unit restarts Falco once the socket (re)appears, so pod naming and the kube-system exclusions stay correct.
+cat > /etc/systemd/system/gd-falco-k8s.service <<'UNIT'
+[Unit]
+Description=Restart Falco once the k3s containerd socket exists (pod naming)
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl restart falco-modern-bpf.service
+UNIT
+cat > /etc/systemd/system/gd-falco-k8s.path <<'UNIT'
+[Unit]
+Description=Watch for the k3s containerd socket
+[Path]
+PathExists=/run/k3s/containerd/containerd.sock
+Unit=gd-falco-k8s.service
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable gd-falco-k8s.path >/dev/null 2>&1
+systemctl start gd-falco-k8s.path
+
 # auditd: execve for everything plus identity and SSH key watches.
 put "$S/auditd/gd.rules" /etc/audit/rules.d/gd.rules 0640
 augenrules --load >/dev/null
@@ -119,6 +142,7 @@ systemctl enable auditd
 CHANGED=0
 # Lab boxes write their own logs here (bind mounts); create the file first so the agent tails it from the start.
 install -d -m 0755 /var/log/gd-hosts/gd-ssh && touch /var/log/gd-hosts/gd-ssh/auth.log
+install -d -m 0755 /var/log/gd-hosts/gd-k8s && touch /var/log/gd-hosts/gd-k8s/audit.log /var/log/gd-hosts/gd-k8s/policy.json  # S5 box logs (agent tails from line 1)
 put "$S/wazuh-agent/ossec.conf" /var/ossec/etc/ossec.conf 0640
 chown root:wazuh /var/ossec/etc/ossec.conf
 systemctl daemon-reload

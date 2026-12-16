@@ -1,0 +1,79 @@
+# Receives policy-reporter's webhook and appends each result as one JSON line to the node's log dir, which is
+# the VM's /var/log/gd-hosts/gd-k8s (tailed by the Wazuh agent). Same python image as the app, re-tagged.
+apiVersion: v1
+kind: Namespace
+metadata: { name: policy-reporter }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: gd-policy-sink, namespace: policy-reporter }
+data:
+  sink.py: |
+    import json, os, threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    LOCK, OUT = threading.Lock(), "/out/policy.json"
+    BODY_CAP, FILE_CAP = 65536, 16 * 1024 * 1024  # 64 KiB per post, 16 MiB on disk (truncate past it)
+
+    class H(BaseHTTPRequestHandler):
+        timeout = 5  # a slow client cannot pin a worker open
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= BODY_CAP:
+                self.send_response(413); self.end_headers(); return
+            try:
+                line = json.dumps(json.loads(self.rfile.read(n)), separators=(",", ":"))
+            except ValueError:
+                self.send_response(400); self.end_headers(); return
+            with LOCK:
+                if os.path.exists(OUT) and os.path.getsize(OUT) > FILE_CAP:
+                    open(OUT, "w").close()  # a flood cannot fill the VM's /var/log
+                with open(OUT, "a") as f:
+                    f.write(line + "\n")
+            self.send_response(200); self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: gd-policy-sink, namespace: policy-reporter }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: gd-policy-sink } }
+  template:
+    metadata: { labels: { app: gd-policy-sink } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: sink
+          image: docker.io/library/gd-policy-sink:local
+          imagePullPolicy: Never
+          command: [python3, /opt/sink/sink.py]
+          securityContext: { runAsUser: 0 }  # appends to a root-owned node dir
+          volumeMounts:
+            - { name: code, mountPath: /opt/sink }
+            - { name: out, mountPath: /out }
+      volumes:
+        - { name: code, configMap: { name: gd-policy-sink } }
+        - { name: out, hostPath: { path: /var/log/k8s, type: Directory } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: gd-policy-sink, namespace: policy-reporter }
+spec:
+  selector: { app: gd-policy-sink }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: gd-policy-sink, namespace: policy-reporter }
+spec:
+  podSelector: { matchLabels: { app: gd-policy-sink } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: policy-reporter } }
+      ports: [{ protocol: TCP, port: 8080 }]

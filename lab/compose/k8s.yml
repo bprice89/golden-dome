@@ -1,0 +1,41 @@
+# S5 box: one k3s node as a container, on the attacker and DMZ networks. A breakout lands here, not on the VM.
+# Started by lab/k8s/box-up.sh (needs the images dir filled first). Fixed IPs sit high in each /16 so
+# dynamically addressed lab containers never take them.
+name: gdk8s
+
+networks:
+  attacker: { name: gd-attacker, external: true }
+  dmz: { name: gd-dmz, external: true }
+
+volumes:
+  k8s-data: {}
+
+services:
+  k8s:
+    image: ${K3S_IMAGE}
+    container_name: gd-k8s
+    hostname: acme-node
+    restart: unless-stopped
+    privileged: true  # k3s needs it; it is also what makes the node container the escape target
+    # Internal networks have no default route, so k3s must be told its address.
+    command:
+      - server
+      - --node-ip=172.20.250.50
+      - --flannel-iface=dmz0  # flannel also looks for a default route unless told
+      - --disable=traefik,servicelb,metrics-server
+      - --write-kubeconfig-mode=600
+      - --kube-apiserver-arg=audit-policy-file=/etc/gd/audit-policy.yaml
+      - --kube-apiserver-arg=audit-log-path=/var/log/k8s/audit.log
+      - --kube-apiserver-arg=audit-log-maxsize=50
+      - --kube-apiserver-arg=audit-log-maxbackup=2
+    networks:
+      dmz: { ipv4_address: 172.20.250.50, interface_name: dmz0 }
+      attacker: { ipv4_address: 172.19.250.50, interface_name: att0 }
+    tmpfs: [/run, /var/run]
+    volumes:
+      - k8s-data:/var/lib/rancher/k3s
+      - /var/lib/gd-k8s/images:/var/lib/rancher/k3s/agent/images:ro  # airgap + box images, imported at start
+      # Falco's container plugin reads this socket to name pods. Not :shared, or pod mounts leak to the VM.
+      - /run/k3s/containerd:/run/k3s/containerd
+      - /var/log/gd-hosts/gd-k8s:/var/log/k8s  # the dir name is the asset (gd/ocsf.py _HOST_LOG)
+      - /mnt/lab/k8s/audit-policy.yaml:/etc/gd/audit-policy.yaml:ro

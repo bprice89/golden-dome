@@ -34,6 +34,8 @@ append_output:
       - container.image.repository
       - proc.pid
       - proc.vpid
+      - k8s.ns.name
+      - k8s.pod.name
 # Flush each event at once so detection latency stays low.
 buffered_outputs: false
 stdout_output:

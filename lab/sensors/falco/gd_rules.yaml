@@ -75,8 +75,16 @@
     (proc.name in (gd_web_servers)
      and (proc.exepath in (gd_web_server_bins) or proc.exepath startswith /usr/sbin/php-fpm))
 
+# The S5 box's status page is a stdlib python3 server running as the container's PID 1. A child is anything
+# descended from it that is not that PID-1 server itself, so a `python3 -c` reverse shell still counts.
+- macro: gd_acme_server
+  condition: (container.image.repository endswith /acme-status and proc.name = python3 and proc.vpid = 1)
+
+- macro: gd_python_web_child
+  condition: (container.image.repository endswith /acme-status and proc.aname = python3 and not gd_acme_server)
+
 - macro: gd_web_child
-  condition: (container and proc.aname in (gd_web_servers) and not gd_web_server_self)
+  condition: (container and ((proc.aname in (gd_web_servers) and not gd_web_server_self) or gd_python_web_child))
 
 # TCP connects, plus the first UDP datagram to each new destination (fd.name_changed), so UDP exfil is
 # seen without an alert per packet. (Falco marks the socket connected after the send, so no fd.connected test.)
@@ -232,3 +240,68 @@
     container=%container.name)
   priority: CRITICAL
   tags: [gd, tamper, defense_evasion]
+
+# ---------- S5 box: Kubernetes (single k3s node container gd-k8s, lab/compose/k8s.yml) ----------
+# Cluster components that use their own token and the API all day; a workload is anything else.
+- macro: gd_k8s_system
+  condition: (k8s.ns.name in (kube-system, kyverno, policy-reporter))
+
+# The API's in-cluster address (k3s default service CIDR 10.43.0.0/16). Falco can't resolve cluster DNS
+# from the VM, so the built-in rule's name match never fires here.
+- macro: gd_k8s_api_conn
+  condition: >-
+    ((fd.sip = "10.43.0.1" and fd.sport = 443)
+     or (fd.sip in ("172.20.250.50", "172.19.250.50") and fd.sport = 6443))
+
+- rule: gd_k8s_api_from_workload
+  desc: A workload container (not a cluster component) talked to the Kubernetes API.
+  condition: >-
+    evt.type = connect and (fd.typechar = 4 or fd.typechar = 6) and container
+    and gd_k8s_api_conn and not gd_k8s_system
+  output: >-
+    Workload contacted the Kubernetes API (container=%container.name pod=%k8s.pod.name ns=%k8s.ns.name
+    proc=%proc.name cmdline=%proc.cmdline connection=%fd.name)
+  priority: WARNING
+  tags: [gd, container, k8s, T1613]
+
+# Tools read the token; client libraries load it in-process (no cat/curl/sh), so this stays quiet for apps.
+- list: gd_token_readers
+  items: [cat, head, tail, less, more, base64, xxd, od, strings, cp, curl, wget, grep, awk, sed]
+
+- rule: gd_k8s_token_read
+  desc: A shell tool read the pod's service-account token (stealing it to call the API).
+  condition: >-
+    open_read and container and not gd_k8s_system
+    and (fd.name startswith /var/run/secrets/kubernetes.io/serviceaccount/
+         or fd.name startswith /run/secrets/kubernetes.io/serviceaccount/)
+    and fd.filename = token
+    and (proc.name in (gd_token_readers) or proc.name in (shell_binaries) or gd_web_child)
+  output: >-
+    Service-account token read by a tool (container=%container.name pod=%k8s.pod.name ns=%k8s.ns.name
+    proc=%proc.name cmdline=%proc.cmdline file=%fd.name)
+  priority: ERROR
+  tags: [gd, container, k8s, credentials, T1528]
+
+# The node container (gd-k8s) is privileged by design; a privileged *pod* is not.
+- rule: gd_k8s_privileged_pod
+  desc: A privileged container started in a pod outside the cluster's system namespaces (seen at its first exec).
+  condition: >-
+    spawned_process and container and proc.vpid = 1 and k8s.ns.name != "" and not gd_k8s_system
+    and container.privileged = true
+  output: >-
+    Privileged pod container started (container=%container.name pod=%k8s.pod.name ns=%k8s.ns.name
+    image=%container.image.repository privileged=%container.privileged)
+  priority: ERROR
+  tags: [gd, container, k8s, T1610]
+
+# Breaking out: entering the host's namespaces or switching root into a host mount.
+- rule: gd_container_escape_tool
+  desc: nsenter, chroot or unshare run inside a container (classic escape to the node).
+  condition: >-
+    spawned_process and container and proc.name in (nsenter, chroot, unshare) and not gd_k8s_system
+    and (container.duration > 60000000000 or proc.pname in (bash, sh, ash, dash, zsh, ksh))
+  output: >-
+    Escape tool run in container (container=%container.name pod=%k8s.pod.name ns=%k8s.ns.name
+    cmdline=%proc.cmdline parent=%proc.pname)
+  priority: CRITICAL
+  tags: [gd, container, k8s, T1611]
