@@ -4,10 +4,10 @@ import time
 from pathlib import Path
 from typing import Callable
 
-LAB_NETWORKS = ("gd-attacker", "gd-dmz", "gd-internal")
+LAB_NETWORKS = ("gd-attacker", "gd-dmz", "gd-internal", "gd-corp")
 # Lab nodes and the zone each is drawn in (its most exposed network; see lab/compose/lab.yml).
 NODES = {"gd-kali": "attacker", "gd-dvwa": "dmz", "gd-juice": "dmz", "gd-cve": "dmz", "gd-dvwa-db": "dmz",
-         "gd-ssh": "internal", "gd-redis": "internal", "gd-postgres": "internal"}
+         "gd-ssh": "internal", "gd-redis": "internal", "gd-postgres": "internal", "gd-laptop": "corp"}
 FAIL_TTL = 10  # seconds a lab failure is remembered
 KEY = Path.home() / ".ssh" / "gd_lab_inspect"
 

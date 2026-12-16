@@ -50,6 +50,15 @@ def test_inspect_cannot_forward_ports():
         p.wait(5)
 
 
+def test_inspect_lists_corp_network():
+    # The S6 laptop's LAN; empty (not an error) when the laptop is down, so the map still loads.
+    r = inspect_ssh("net gd-corp")
+    assert r.returncode == 0, r.stderr
+    up = "gd-laptop" in vm("sudo docker ps --format '{{.Names}}'").stdout.split()
+    if up:
+        assert "gd-laptop|172.21.250.10/16" in r.stdout, r.stdout
+
+
 def test_inspector_lists_lab_nodes():
     lab = LabInspector()
     assert {"gd-kali", "gd-dvwa", "gd-ssh"} <= set(lab.ps())

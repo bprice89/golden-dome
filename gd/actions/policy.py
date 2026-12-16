@@ -10,8 +10,6 @@ LAB_CONTAINERS = frozenset({"gd-kali", "gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-
                             "gd-postgres", "gd-laptop"})
 LAB_SUBNETS = {"gd-attacker": ("172.19.0.0/16", "172.19.0.1"), "gd-dmz": ("172.20.0.0/16", "172.20.0.1"),
                "gd-internal": ("172.18.0.0/16", "172.18.0.1"), "gd-corp": ("172.21.0.0/16", "172.21.0.1")}
-# Lab plumbing that block_ip must never hit: the S6 laptop's Wazuh relay (lab/compose/laptop.yml).
-RESERVED_IPS = frozenset({"172.21.250.2"})
 
 
 def _lab_ip_problem(ip: str | None) -> str | None:
@@ -19,8 +17,6 @@ def _lab_ip_problem(ip: str | None) -> str | None:
         addr = ipaddress.IPv4Address(ip or "")
     except ValueError:
         return f"block_ip needs a plain IPv4 address, got {ip!r}"
-    if str(addr) in RESERVED_IPS:
-        return f"{ip} is lab plumbing (reserved)"
     for cidr, gw in LAB_SUBNETS.values():
         net = ipaddress.IPv4Network(cidr)
         if addr in net:

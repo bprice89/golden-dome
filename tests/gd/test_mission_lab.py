@@ -6,7 +6,7 @@ from gd.mission.lab import LabInspector, LabUnavailable
 
 PS = "gd-kali|running|Up 2 hours\ngd-dvwa|exited|Exited (0) 3 minutes ago\n"
 NET = {"gd-attacker": "gd-kali|172.18.0.9\ngd-dvwa|172.18.0.5\n", "gd-dmz": "gd-dvwa|172.20.0.3\n",
-       "gd-internal": "gd-dvwa|172.19.0.5\ngd-ssh|172.19.0.7\n"}
+       "gd-internal": "gd-dvwa|172.19.0.5\ngd-ssh|172.19.0.7\n", "gd-corp": "gd-laptop|172.21.250.10\n"}
 
 
 def fake_runner(calls):
@@ -26,15 +26,15 @@ def test_ips_across_lab_networks():
     calls = []
     ips = LabInspector(runner=fake_runner(calls)).ips()
     assert ips == {"172.18.0.9": "gd-kali", "172.18.0.5": "gd-dvwa", "172.20.0.3": "gd-dvwa",
-                   "172.19.0.5": "gd-dvwa", "172.19.0.7": "gd-ssh"}
-    assert sorted(calls) == ["net gd-attacker", "net gd-dmz", "net gd-internal"]
+                   "172.19.0.5": "gd-dvwa", "172.19.0.7": "gd-ssh", "172.21.250.10": "gd-laptop"}
+    assert sorted(calls) == ["net gd-attacker", "net gd-corp", "net gd-dmz", "net gd-internal"]
 
 
 def test_results_cached():
     calls = []
     lab = LabInspector(runner=fake_runner(calls))
     lab.ps(), lab.ps(), lab.ips(), lab.ips()
-    assert len(calls) == 4  # 1 ps + 3 nets
+    assert len(calls) == 5  # 1 ps + 4 nets
 
 
 def test_ssh_failure_is_lab_unavailable(monkeypatch):
@@ -60,10 +60,10 @@ def test_cache_expires(monkeypatch):
     lab.ps(), lab.ips()
     now[0] += 5          # past ps TTL (4 s), inside addresses TTL (60 s)
     lab.ps(), lab.ips()
-    assert calls.count("ps") == 2 and len(calls) == 5
+    assert calls.count("ps") == 2 and len(calls) == 6
     now[0] += 61
     lab.ips()
-    assert len(calls) == 8
+    assert len(calls) == 10
 
 
 def _fake_run(results):

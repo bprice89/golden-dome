@@ -204,7 +204,8 @@ def test_nodes(mission_settings, tmp_path, conn, settings):
     conn.execute("UPDATE alerts SET time = now()")
     conn.commit()
     nodes = {n["name"]: n for n in _client(mission_settings, tmp_path).get("/api/nodes").json()}
-    assert len(nodes) == 8 and nodes["gd-kali"]["zone"] == "attacker" and nodes["gd-ssh"]["zone"] == "internal"
+    assert len(nodes) == 9 and nodes["gd-kali"]["zone"] == "attacker" and nodes["gd-ssh"]["zone"] == "internal"
+    assert nodes["gd-laptop"]["zone"] == "corp"
     assert (nodes["gd-dvwa"]["state"], nodes["gd-dvwa"]["alerts_15m"]) == ("running", 1)
     assert (nodes["gd-ssh"]["state"], nodes["gd-redis"]["state"]) == ("exited", "unknown")
 

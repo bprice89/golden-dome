@@ -237,7 +237,8 @@ def test_laptop_network_membership_and_no_published_ports():
     if not _laptop_up():
         pytest.skip("S6 laptop not running (make laptop-up)")
     # Corp LAN + the internet side only: never on gd-internal (the pivot is one routed hop, tested below).
-    assert set(_nets("gd-laptop")) == {"gd-corp", "gd-attacker"}, _nets("gd-laptop")
+    # gd-laptop-mgmt carries only the agent's link to the relay; isolation leaves it up.
+    assert set(_nets("gd-laptop")) == {"gd-corp", "gd-attacker", "gd-laptop-mgmt"}, _nets("gd-laptop")
     info = json.loads(docker("network inspect gd-corp").stdout)[0]
     assert info["Internal"] is True
     host = json.loads(docker("inspect gd-laptop").stdout)[0]
@@ -319,7 +320,7 @@ def test_laptop_runs_its_own_enrolled_agent():
 def test_laptop_reaches_wazuh_only_through_relay_agent_ports():
     if not _laptop_up():
         pytest.skip("S6 laptop not running (make laptop-up)")
-    relay = _nets("gd-wazuh-relay")["gd-corp"]
+    relay = _nets("gd-wazuh-relay")["gd-laptop-mgmt"]
     assert _probe("gd-laptop", relay, 1514).returncode == 0, "relay :1514 unreachable"
     # No enrollment (1515) or API: the manager enrolls without a password and lets a name be re-taken, so an
     # attacker on the laptop could re-enroll as gd-lab-vm and cut off its alerts. gd-laptop's key is pre-issued.
@@ -329,8 +330,8 @@ def test_laptop_reaches_wazuh_only_through_relay_agent_ports():
     for c, port in (("gd-wazuh-manager", 55000), ("gd-wazuh-indexer", 9200)):
         r = _probe("gd-laptop", _nets(c)["gd-wazuh"], port)
         assert r.returncode == 1, f"laptop reached {c}:{port}"
-    # Only the laptop's LAN reaches the relay.
-    assert set(_nets("gd-wazuh-relay")) == {"gd-corp", "gd-wazuh"}
+    # Only the laptop's management network reaches the relay.
+    assert set(_nets("gd-wazuh-relay")) == {"gd-laptop-mgmt", "gd-wazuh"}
 
 
 def test_hop_heals_after_restarts():
@@ -412,3 +413,36 @@ def test_executor_isolate_undo_restores_and_hop_heals(target):
             break
         vm("sleep 1")
     assert _probe("gd-laptop", ssh, 22).returncode == 0, "hop not restored"
+
+
+def test_isolated_laptop_keeps_reporting_and_reaches_only_the_relay():
+    """Like real EDR isolation: the network is cut, the agent's channel to the console stays up."""
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    from gd.actions import client
+    from gd.config import load_settings
+    s = load_settings()
+    ssh, web = _nets("gd-ssh")["gd-internal"], _nets("gd-dvwa")["gd-attacker"]
+    relay = _nets("gd-wazuh-relay")["gd-laptop-mgmt"]
+    a = {"id": 990200, "kind": "isolate_container", "target": "gd-laptop", "params": {}}
+    ok, res = client.send(s, a, "do")
+    assert ok and "gd-laptop-mgmt" not in res["networks"], res
+    try:
+        assert _probe("gd-laptop", ssh, 22).returncode == 1
+        assert _probe("gd-laptop", web, 80).returncode == 1
+        assert _probe("gd-laptop", relay, 1514).returncode == 0, "agent channel cut by isolation"
+        # Nothing else on the management network: not the VM (its gateway would expose VM services), not
+        # the relay's other ports.
+        for ip, port in (("172.22.0.1", 22), (relay, 1515), (relay, 55000)):
+            assert _probe("gd-laptop", ip, port).returncode == 1, f"isolated laptop reached {ip}:{port}"
+        # The agent's session survives: a manager ack lands after isolation (Active alone lags by 10 min).
+        t0 = int(vm("date +%s").stdout)
+        vm("sleep 25")  # past the agent's 20 s keepalive
+        st = vm("sudo docker exec gd-laptop cat /var/ossec/var/run/wazuh-agentd.state").stdout
+        ack = re.search(r"^last_ack='([^']+)'", st, re.M)
+        assert "status='connected'" in st and ack, st
+        acked = int(vm(f"date -d '{ack.group(1)}' +%s").stdout)
+        assert acked > t0, f"no ack since isolation: {ack.group(1)}"
+    finally:
+        a["result"] = res
+        assert client.send(s, a, "undo")[0]

@@ -75,11 +75,11 @@ def test_duplicate_open_action_rejected(conn, settings):
 def _pinned_nets(f):
     nets = yaml.safe_load((ROOT / f).read_text())["networks"]
     return {n["name"]: (n["ipam"]["config"][0]["subnet"], n["ipam"]["config"][0]["gateway"])
-            for n in nets.values() if not n.get("external")}
+            for n in nets.values() if not n.get("external") and n["name"] != "gd-laptop-mgmt"}
 
 
 def test_subnets_match_compose():
-    # The lab's networks plus the S6 laptop's LAN (gd-corp).
+    # The lab's networks plus the S6 laptop's LAN (gd-corp). Not gd-laptop-mgmt: isolation must leave it up.
     assert {**_pinned_nets("lab/compose/lab.yml"), **_pinned_nets("lab/compose/laptop.yml")} == policy.LAB_SUBNETS
 
 
@@ -95,5 +95,5 @@ def test_laptop_actions_allowed(conn, settings):
     c = _case(conn, settings)
     assert policy.check(conn, c, _p(target="gd-laptop")) is None
     assert policy.check(conn, c, _p(kind="block_ip", target="gd-ssh", ip="172.21.250.10")) is None
-    for ip in ("172.21.0.1", "172.21.0.0", "172.21.255.255", "172.21.250.2"):  # gateway, net, bcast, relay
-        assert "172.21" in (policy.check(conn, c, _p(kind="block_ip", target="gd-ssh", ip=ip)) or ""), ip
+    for ip in ("172.21.0.1", "172.21.0.0", "172.21.255.255", "172.22.0.2"):  # gateway, net, bcast, relay
+        assert policy.check(conn, c, _p(kind="block_ip", target="gd-ssh", ip=ip)), ip
