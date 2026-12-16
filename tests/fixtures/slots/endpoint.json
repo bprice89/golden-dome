@@ -1,0 +1,12 @@
+{
+  "name": "pack/incident/suspicious_launchd",
+  "hostIdentifier": "LT-ACME-0421",
+  "unixTime": 1797441030,
+  "action": "added",
+  "columns": {
+    "path": "/Users/jsmith/Library/LaunchAgents/com.update.plist",
+    "program_arguments": "/tmp/.cache/upd -q",
+    "username": "jsmith"
+  },
+  "decorations": {"host_uuid": "4C4C4544-0042-1031", "hostname": "LT-ACME-0421"}
+}

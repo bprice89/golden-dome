@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "2.0",
+  "accountId": "111122223333",
+  "region": "us-east-1",
+  "id": "1cb2d3e4f5a6b7c8d9e0f1a2b3c4d5e6",
+  "arn": "arn:aws:guardduty:us-east-1:111122223333:detector/abc/finding/1cb2d3e4f5a6b7c8d9e0f1a2b3c4d5e6",
+  "type": "UnauthorizedAccess:EC2/SSHBruteForce",
+  "severity": 5,
+  "title": "198.51.100.7 is performing SSH brute force attacks against i-99999999.",
+  "description": "198.51.100.7 is performing SSH brute force attacks against i-99999999. Brute force attacks are used to gain unauthorized access to your instance by guessing the SSH password.",
+  "createdAt": "2026-12-16T17:05:00.000Z",
+  "updatedAt": "2026-12-16T17:12:00.000Z",
+  "resource": {
+    "resourceType": "Instance",
+    "instanceDetails": {"instanceId": "i-99999999", "availabilityZone": "us-east-1a"}
+  },
+  "service": {
+    "action": {
+      "actionType": "NETWORK_CONNECTION",
+      "networkConnectionAction": {
+        "remoteIpDetails": {"ipAddressV4": "198.51.100.7", "country": {"countryName": "Elbonia"}},
+        "localPortDetails": {"port": 22}
+      }
+    },
+    "count": 42
+  }
+}
