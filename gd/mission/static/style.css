@@ -255,3 +255,4 @@ details[open] > summary::before { content: "▾ "; }
 .act-btn { font-size: 12px; border-radius: 4px; padding: 1px 8px; background: #0b1220; cursor: pointer; }
 .act-btn.approve { border: 1px solid #38bdf8; color: #38bdf8; }
 .act-btn.reject, .act-btn.undo { border: 1px solid var(--dim); color: var(--text); }
+.scen-sel { background: var(--panel, #0c1420); color: var(--ink, #cfe); border: 1px solid var(--line, #243); border-radius: 4px; font: 400 10px var(--mono); padding: 1px 4px; margin: 0 4px; text-transform: none; letter-spacing: 0; }

@@ -273,3 +273,41 @@ def test_half_written_newer_run_is_incomplete_not_error(mission_settings, tmp_pa
     (runs / "20261204T170000Z" / "steps.jsonl").write_text('{"name": "initial_acc')
     r = _client(mission_settings, tmp_path, runs=False).get("/api/coverage")
     assert r.status_code == 200 and (r.json()["run"], r.json()["incomplete_run"]) == ("20261204T160000Z", "20261204T170000Z")
+
+
+class FakeWazuhS5:
+    """Finds the S5 initial_access step (gd_shell_in_container in acme-web) 3 s after its start."""
+    def __init__(self):
+        self.queries = []
+
+    def search(self, index, query, size=1):
+        self.queries.append(query)
+        q = json.dumps(query)
+        if '"gd_shell_in_container"' in q and '"acme-web"' in q:
+            return [{"_id": "s5a", "@timestamp": "2026-12-04T16:00:03.000Z"}]
+        return []
+
+
+def _s5_run_dir(tmp_path):
+    names = ["initial_access", "credential_access", "discovery", "privilege_escalation", "escape_to_node"]
+    steps = [{"name": n, "start": f"2026-12-04T16:0{i}:00.000Z", "end": f"2026-12-04T16:0{i}:05.000Z",
+              "marker": f"m{i}"} for i, n in enumerate(names)]
+    d = tmp_path / "20261204T160000Z"
+    d.mkdir()
+    (d / "steps.jsonl").write_text("\n".join(json.dumps(s) for s in steps) + "\n")
+    (d / "node_ip").write_text("172.19.250.50\n")
+    return tmp_path
+
+
+def test_coverage_scenario_s5(mission_settings, tmp_path):
+    app = create_app(mission_settings, FakeLab(), FakeWazuhS5(), s5_runs_dir=_s5_run_dir(tmp_path))
+    j = TestClient(app, base_url="http://127.0.0.1").get("/api/coverage?scenario=S5").json()
+    assert (j["run"], j["caught"], j["total"]) == ("20261204T160000Z", 1, 5)
+    first = j["steps"][0]
+    assert (first["name"], first["technique"], first["detected"], first["ttd_s"]) == \
+        ("initial_access", "T1190", True, 3.0)
+
+
+def test_coverage_unknown_scenario_errors(mission_settings, tmp_path):
+    r = _client(mission_settings, tmp_path).get("/api/coverage?scenario=S9")
+    assert r.status_code == 502 and "scenario" in r.json()["detail"].lower()

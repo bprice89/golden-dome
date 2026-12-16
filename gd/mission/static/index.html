@@ -16,7 +16,7 @@
 <section id="p-score" class="kpis panel" data-name="scoreboard">
   <div class="kpi" id="k-alerts"><label>Alerts / 1h</label><b>–</b></div>
   <div class="kpi" id="k-cases"><label>Open cases</label><b>–</b></div>
-  <div class="kpi" id="k-s1"><label>S1 steps caught</label><b>–</b><small></small></div>
+  <div class="kpi" id="k-s1"><label>Attack steps caught</label><b>–</b><small></small></div>
   <div class="kpi" id="k-ttd"><label>Median time to detect</label><b>–</b><small></small></div>
   <div class="kpi" id="k-ttt"><label>Median time to triage</label><b>–</b><small></small></div>
   <div class="kpi" id="k-queue"><label>Jobs · pend / run / dead</label><b>–</b></div>
@@ -47,14 +47,19 @@
 <div class="bottom-tabs">
 <nav class="tabs" role="tablist">
   <button id="tab-agents" class="tab" role="tab" aria-selected="true">Agents</button>
-  <button id="tab-s1" class="tab" role="tab" aria-selected="false">S1 attack run</button>
+  <button id="tab-s1" class="tab" role="tab" aria-selected="false">Attack run</button>
 </nav>
 <section id="p-agents" class="bottom panel" data-name="agents">
   <h5>Agents · triage → investigate → respond <span class="meta"></span></h5>
   <div id="agents" class="lanes"></div>
 </section>
 <section id="p-s1" class="bottom panel" data-name="S1 coverage" hidden>
-  <h5>S1 attack run <span id="s1-run" class="run-name"></span> <span class="meta"></span></h5>
+  <h5>Attack run
+    <select id="scen-sel" class="scen-sel" aria-label="scenario">
+      <option value="S1">S1 · web → pivot</option>
+      <option value="S5">S5 · k8s breakout</option>
+    </select>
+    <span id="s1-run" class="run-name"></span> <span class="meta"></span></h5>
   <div class="s1">
     <div id="s1-steps" class="steps"></div>
     <div id="s1-tiles" class="tiles"></div>

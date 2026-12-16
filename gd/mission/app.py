@@ -27,7 +27,7 @@ from gd.config import Settings
 from gd.connectors.wazuh import WazuhConnector
 from gd.mission import queries
 from gd.mission.lab import NODES, LabInspector, LabUnavailable
-from gd.scenarios import s1
+from gd.scenarios import s1, s5
 from gd.store import audit
 
 # The one write route (closing a case) accepts only same-page requests: a custom header forces a CORS
@@ -74,7 +74,7 @@ class _Headers:
 
 
 def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: WazuhConnector | None = None,
-               runs_dir: Path | None = None, send=None) -> Starlette:
+               runs_dir: Path | None = None, s5_runs_dir: Path | None = None, send=None) -> Starlette:
     send = send or executor_client.send  # tests inject a fake executor
     def db():
         return psycopg.connect(settings.mission_dsn, row_factory=dict_row, autocommit=True,
@@ -92,39 +92,54 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             return Route(path, wrapped, methods=["GET"])
         return deco
 
-    cov_cache: dict = {}
+    cov_cache: dict = {}  # per-scenario: {scenario: {"t","v"/"e"}}
     audit_cache: dict = {}
-    cov_lock = threading.Lock()  # one scoring pass at a time; concurrent polls wait and reuse its result
 
-    def coverage_data(conn, wait_s: float = 5) -> dict:
-        """Latest S1 run scored with its own markers. Cached 15 s, failures too: a hung indexer must not
-        stack a new scoring pass on every poll. Waits at most wait_s for a pass already running."""
-        got = cov_lock.acquire(timeout=wait_s) if wait_s > 0 else cov_lock.acquire(blocking=False)
+    # Each scenario maps to its expected-detections loader, runs dir, and the substitutions its queries need.
+    # S1 subs the DVWA internal IP; S5 subs the node IP. Agents score any scenario off the one common format.
+    SCEN = {
+        "S1": {"expected": s1.load_expected, "runs": runs_dir or s1.RUNS_DIR,
+               "subs": lambda run: {"dvwa_ip": s1.load_dvwa_ip(run) or lab.addresses()["gd-internal"]["gd-dvwa"]}},
+        "S5": {"expected": s5.load_expected, "runs": s5_runs_dir or s5.RUNS_DIR,
+               "subs": lambda run: {"node_ip": s5.load_node_ip(run) or ""}},
+    }
+    # One lock per scenario: a hung scoring pass on one scenario must not 502 a poll of the other.
+    cov_locks = {k: threading.Lock() for k in SCEN}
+
+    def coverage_data(conn, scenario: str = "S1", wait_s: float = 5) -> dict:
+        """Latest run of `scenario` scored with its own markers. Cached 15 s per scenario, failures too: a hung
+        indexer must not stack a new scoring pass on every poll. Waits at most wait_s for a pass already running."""
+        if scenario not in SCEN:
+            raise ValueError(f"unknown scenario {scenario!r}")
+        lock = cov_locks[scenario]
+        got = lock.acquire(timeout=wait_s) if wait_s > 0 else lock.acquire(blocking=False)
         if not got:
-            raise CoverageBusy("S1 scoring in progress")
+            raise CoverageBusy(f"{scenario} scoring in progress")
         try:
-            if time.monotonic() - cov_cache.get("t", -1e9) >= 15:
-                cov_cache.clear()
+            c = cov_cache.setdefault(scenario, {})
+            if time.monotonic() - c.get("t", -1e9) >= 15:
+                c.clear()
                 try:
-                    cov_cache["v"] = _score_latest(conn)
+                    c["v"] = _score_latest(conn, scenario)
                 except Exception as e:
-                    cov_cache["e"] = e
-                cov_cache["t"] = time.monotonic()
-            if "e" in cov_cache:
-                raise cov_cache["e"]
-            return cov_cache["v"]
+                    c["e"] = e
+                c["t"] = time.monotonic()
+            if "e" in c:
+                raise c["e"]
+            return c["v"]
         finally:
-            cov_lock.release()
+            lock.release()
 
-    def _score_latest(conn) -> dict:
+    def _score_latest(conn, scenario: str) -> dict:
         empty = {"run": None, "incomplete_run": None, "steps": [], "caught": 0, "total": 0,
                  "median_ttd_s": None, "median_ttt_s": None, "triaged": 0, "triageable": 0}
-        expected = s1.load_expected()
+        sc = SCEN[scenario]
+        expected = sc["expected"]()
         want = {s["name"] for s in expected["steps"]}
         # run.sh fills steps.jsonl step by step: a newer run may be in progress or aborted. Name it, but score
         # the newest complete run so one stopped attack doesn't blank the board.
         run = steps_in = incomplete = None
-        for r in reversed(s1.runs(runs_dir or s1.RUNS_DIR)):
+        for r in reversed(s1.runs(sc["runs"])):
             try:
                 st = s1.load_steps(r)
             except ValueError:  # line mid-write
@@ -136,9 +151,8 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         empty["incomplete_run"] = incomplete
         if run is None:
             return empty
-        dvwa_ip = s1.load_dvwa_ip(run) or lab.addresses()["gd-internal"]["gd-dvwa"]
         steps = []
-        for r in s1.score(steps_in, expected, wazuh.search, dvwa_ip):
+        for r in s1.score(steps_in, expected, wazuh.search, subs=sc["subs"](run)):
             # Only alerts-index docs become store alerts; archive-only detections have nothing to triage.
             alert = bool(r.doc_index and r.doc_index.startswith("wazuh-alerts"))
             t = queries.first_ok_triage(conn, r.doc_id) if alert else None
@@ -166,7 +180,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
     @route("/api/coverage")
     def coverage(request):
         with db() as c:
-            return _json(coverage_data(c))
+            return _json(coverage_data(c, request.query_params.get("scenario", "S1")))
 
     @route("/api/nodes")
     def nodes(request):
