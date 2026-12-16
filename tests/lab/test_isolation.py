@@ -225,3 +225,82 @@ def test_box_images_allowlisted_and_pinned():
         assert "@sha256:" in ref, f"{ref} not digest-pinned"
         repo = ref.split("@")[0].split(":")[0]
         assert any(fnmatch.fnmatch(repo, a) for a in allow), f"{repo} not allowlisted"
+
+
+# ---- S6 laptop box (optional; compose project gdlaptop). Tests skip when the laptop is down. ----
+
+def _laptop_up() -> bool:
+    return "gd-laptop" in docker("ps --filter name=gd-laptop --format '{{.Names}}'").stdout.split()
+
+
+def test_laptop_network_membership_and_no_published_ports():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    # Corp LAN + the internet side only: never on gd-internal (the pivot is one routed hop, tested below).
+    assert set(_nets("gd-laptop")) == {"gd-corp", "gd-attacker"}, _nets("gd-laptop")
+    info = json.loads(docker("network inspect gd-corp").stdout)[0]
+    assert info["Internal"] is True
+    host = json.loads(docker("inspect gd-laptop").stdout)[0]
+    published = [p for p, b in (host["NetworkSettings"]["Ports"] or {}).items() if b]
+    assert published == [], f"gd-laptop publishes ports to the VM: {published}"
+    assert not host["HostConfig"].get("Privileged")
+    assert set(host["HostConfig"]["CapAdd"] or []) <= {"CAP_SYS_PTRACE", "SYS_PTRACE"}
+
+
+def test_laptop_has_no_egress():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    r = vm(f"sudo nsenter -t {_pid('gd-laptop')} -n curl -sS -m 5 -o /dev/null https://1.1.1.1", check=False)
+    assert r.returncode in (7, 28), f"gd-laptop egress rc={r.returncode}"
+
+
+def test_laptop_reaches_only_gd_ssh_port_22_on_internal():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    ssh = _nets("gd-ssh")["gd-internal"]
+    # Control: the one hop works, so the refusals below mean blocked, not broken.
+    assert _probe("gd-laptop", ssh, 22).returncode == 0, "laptop can't reach gd-ssh:22 (make laptop-up)"
+    blocked = [(ssh, 80), (_nets("gd-redis")["gd-internal"], 6379), (_nets("gd-postgres")["gd-internal"], 5432),
+               (_nets("gd-dvwa")["gd-internal"], 80), (_nets("gd-dvwa-db")["gd-dmz"], 3306)]
+    for ip, port in blocked:
+        r = _probe("gd-laptop", ip, port)
+        assert r.returncode == 1, f"gd-laptop -> {ip}:{port} rc={r.returncode} {r.stderr}"
+
+
+def test_laptop_user_has_no_capabilities():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    # The attacker lands as alice. osqueryd's SYS_PTRACE must not reach her processes.
+    out = vm("sudo docker exec -u alice gd-laptop sh -c 'id -u; grep CapEff /proc/self/status'").stdout.split()
+    assert out[0] == "2000" and out[-1] == "0000000000000000", out
+
+
+def test_internal_cannot_open_connections_to_laptop():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    # The return rule allows only replies from gd-ssh:22, so gd-ssh can't start a connection to the laptop.
+    # A listener on the laptop makes "refused" impossible: rc 1 here means dropped.
+    lp = _pid("gd-laptop")
+    vm(f"sudo sh -c 'nsenter -t {lp} -n timeout 8 nc -l 172.21.250.10 2222 >/dev/null 2>&1 &'")
+    assert _probe("gd-laptop", "172.21.250.10", 2222).returncode == 0, "listener control failed"
+    vm(f"sudo sh -c 'nsenter -t {lp} -n timeout 8 nc -l 172.21.250.10 2222 >/dev/null 2>&1 &'")
+    r = _probe("gd-ssh", "172.21.250.10", 2222)
+    assert r.returncode == 1, f"gd-ssh opened a connection to the laptop rc={r.returncode}"
+
+
+def test_containment_block_survives_laptop_up():
+    """An analyst's block_ip on gd-ssh (executor DROPs in DOCKER-USER) must still win after laptop-up re-runs."""
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    ssh = _nets("gd-ssh")["gd-internal"]
+    rule = f"-d {ssh} -m comment --comment gd-action-test -j DROP"
+    # Fresh laptop-up: the jump isn't there yet when the block lands.
+    while vm("sudo iptables -D DOCKER-USER -j GD-LAPTOP", check=False).returncode == 0:
+        pass
+    vm(f"sudo iptables -I DOCKER-USER {rule}")
+    try:
+        vm("sudo bash /mnt/lab/laptop/laptop-up.sh")
+        r = _probe("gd-laptop", ssh, 22)
+        assert r.returncode == 1, "laptop reached a blocked gd-ssh"
+    finally:
+        vm(f"sudo iptables -D DOCKER-USER {rule}", check=False)

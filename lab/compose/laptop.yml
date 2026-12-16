@@ -1,0 +1,38 @@
+# S6 laptop box: a simulated employee laptop on its own "corporate LAN" (gd-corp) plus the attacker network
+# (the internet side, where the phish comes from). Not on gd-internal: lab/laptop/laptop-up.sh opens one
+# routed hop, laptop -> gd-ssh:22, so the stolen key's pivot is real but scoped to that one host.
+name: gdlaptop
+
+networks:
+  corp:
+    name: gd-corp
+    internal: true
+    driver_opts: { com.docker.network.bridge.name: gd-corp }
+    ipam: { config: [{ subnet: 172.21.0.0/16, gateway: 172.21.0.1 }] }
+  attacker: { name: gd-attacker, external: true }
+
+services:
+  laptop:
+    build:
+      context: ./laptop
+      args:
+        OSQUERY_VERSION: ${OSQUERY_VERSION}
+        OSQUERY_DEB_SHA256: ${OSQUERY_DEB_SHA256}
+    container_name: gd-laptop
+    hostname: gd-laptop
+    # Fixed IPs sit high in each /16 so dynamically addressed lab containers never take them; the hop
+    # rules and the scorer's source-IP pin use the corp one.
+    networks:
+      corp: { ipv4_address: 172.21.250.10 }
+      attacker: { ipv4_address: 172.19.250.10 }
+    # osqueryd (root) maps sockets to processes by reading other users' /proc/<pid>/fd links, which needs
+    # ptrace-read. alice's processes run with no effective capabilities, so this doesn't reach her.
+    cap_add: [SYS_PTRACE]
+    volumes:
+      - /var/lib/gd-laptop/home:/home  # seeded by laptop-up.sh; the VM's auditd watches the key files here
+      - /var/log/gd-hosts/gd-laptop:/var/log/osquery  # the dir name is the asset (gd/ocsf.py _HOST_LOG)
+      - /mnt/lab/sensors/osquery:/etc/osquery:ro
+    healthcheck:
+      test: ["CMD", "pgrep", "-x", "osqueryd"]
+      interval: 5s
+      retries: 12

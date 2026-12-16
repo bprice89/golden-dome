@@ -1,0 +1,3 @@
+# S6 laptop: reads of alice's SSH private key (bind-mounted from the VM). The browser store's path has a
+# space, which audit rule files can't express; osquery's file_events covers it on the laptop.
+-w /var/lib/gd-laptop/home/alice/.ssh/id_ed25519 -p r -k gd_laptop_creds

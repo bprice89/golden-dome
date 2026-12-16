@@ -69,21 +69,36 @@ def _s2_check(conn, run: str | None) -> int:
     return 0 if r["recognized"] else 1
 
 
-def _s5_score(settings, run: str | None) -> int:
+# Box scenarios score off the indexer alone. Each: module, how to read its run's subs, how to make a run.
+_BOXES = {
+    "S5": ("s5", lambda m, p: {"node_ip": m.load_node_ip(p) or ""}, "make box-up then make s5"),
+    "S6": ("s6", lambda m, p: {"laptop_ip": m.load_laptop_ip(p) or ""}, "make laptop-up then make s6"),
+}
+
+
+def _box_score(settings, scen: str, run: str | None) -> int:
+    import importlib
+
     from gd.connectors.wazuh import WazuhConnector
-    from gd.scenarios import s1, s5
-    runs = s1.runs(s5.RUNS_DIR)
+    from gd.scenarios import s1
+    modname, subs_of, hint = _BOXES[scen]
+    mod = importlib.import_module(f"gd.scenarios.{modname}")
+    runs = s1.runs(mod.RUNS_DIR)
     path = Path(run) if run else (runs[-1] if runs else None)
     if path is None or not (path / "steps.jsonl").is_file():
-        print("no S5 run found (make box-up then make s5)", file=sys.stderr)
+        print(f"no {scen} run found ({hint})", file=sys.stderr)
         return 1
     steps = s1.load_steps(path)
-    node_ip = s5.load_node_ip(path) or ""
+    subs = subs_of(mod, path)
+    if not all(subs.values()):  # a blank IP pin would let any host's login match
+        print(f"run {path.name} has no {', '.join(k for k, v in subs.items() if not v)} file; can't score",
+              file=sys.stderr)
+        return 1
     wazuh = WazuhConnector(settings.indexer_url, settings.indexer_user, settings.indexer_password)
     try:
-        scores = s5.score(steps, s5.load_expected(), wazuh.search, node_ip)
+        scores = s1.score(steps, mod.load_expected(), wazuh.search, subs=subs)
     except ValueError:  # steps.jsonl present but incomplete (run.sh crashed mid-chain)
-        print(f"run {path.name} is incomplete; re-run make s5", file=sys.stderr)
+        print(f"run {path.name} is incomplete; re-run make {scen.lower()}", file=sys.stderr)
         return 1
     except Exception as e:  # indexer down/unreachable: one line, not a traceback
         print(f"scoring failed (indexer reachable?): {type(e).__name__}", file=sys.stderr)
@@ -91,7 +106,7 @@ def _s5_score(settings, run: str | None) -> int:
     missed = 0
     for r in scores:
         ttd = f"{r.ttd_s:.0f}s" if r.ttd_s is not None else "-"
-        print(f"{'OK ' if r.detected else 'MISS'} {r.name:<22} {r.technique:<8} ttd={ttd}")
+        print(f"{'OK ' if r.detected else 'MISS'} {r.name:<22} {r.technique:<10} ttd={ttd}")
         missed += not r.detected
     print(f"run {path.name}: {len(scores) - missed}/{len(scores)} steps detected")
     return 0 if missed == 0 else 1
@@ -176,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         "run", nargs="?", help="runs/S2/<ts> (default: newest)")
     sub.add_parser("s5-score", help="score the newest S5 (Breakout box) run against the indexer").add_argument(
         "run", nargs="?", help="runs/S5/<ts> (default: newest)")
+    sub.add_parser("s6-score", help="score the newest S6 (Laptop box) run against the indexer").add_argument(
+        "run", nargs="?", help="runs/S6/<ts> (default: newest)")
     args = p.parse_args(argv)
     if args.cmd == "close" and not args.reason.strip():
         print("closing a case needs a reason", file=sys.stderr)
@@ -188,8 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         print("a reason/note is required", file=sys.stderr)
         return 2
     settings = load_settings()
-    if args.cmd == "s5-score":  # scoring reads the indexer only, no database
-        return _s5_score(settings, args.run)
+    if args.cmd in ("s5-score", "s6-score"):  # scoring reads the indexer only, no database
+        return _box_score(settings, args.cmd[:2].upper(), args.run)
     with connect(settings) as conn:
         if args.cmd == "actions":
             return _actions(conn, args.case)
