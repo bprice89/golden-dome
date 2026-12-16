@@ -201,6 +201,11 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         with db() as c:
             return _json(queries.cases(c))
 
+    @route("/api/agents")
+    def agents(request):
+        with db() as c:
+            return _json(queries.agent_lanes(c))
+
     @route("/api/case/{case_id:int}")
     def case(request):
         with db() as c:
@@ -315,7 +320,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             return _error(e)
         return _json({"status": "undone" if ok else row["status"], "result": result})
 
-    routes = [scoreboard, coverage, nodes, stream, cases, case, step_prompt, paths,
+    routes = [scoreboard, coverage, nodes, stream, cases, agents, case, step_prompt, paths,
               Route("/api/action/{action_id:int}/approve", approve, methods=["POST"]),
               Route("/api/action/{action_id:int}/reject", reject, methods=["POST"]),
               Route("/api/action/{action_id:int}/undo", undo, methods=["POST"]),

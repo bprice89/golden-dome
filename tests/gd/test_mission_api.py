@@ -29,7 +29,7 @@ def seeded(conn, settings):
 
 
 def test_only_get(client):
-    for path in ["/api/cases", "/api/case/1", "/api/scoreboard", "/api/stream", "/api/paths", "/api/nodes",
+    for path in ["/api/cases", "/api/agents", "/api/case/1", "/api/scoreboard", "/api/stream", "/api/paths", "/api/nodes",
                  "/api/coverage", "/api/step/1/prompt", "/", "/app.js"]:
         for m in ("post", "put", "delete", "patch", "options"):
             assert getattr(client, m)(path).status_code == 405, (m, path)
@@ -168,3 +168,43 @@ def test_node_cases_newest_wins_among_equals(conn, settings):
     ingest_findings(conn, [(falco("gd-dvwa", 120), {})], settings)
     conn.commit()
     assert node_cases(conn)["gd-dvwa"] == {"case_id": 2, "verdict": None}
+
+
+def test_agents_empty_store(client):
+    lanes = client.get("/api/agents").json()
+    assert [lane["agent"] for lane in lanes] == ["triage", "investigate", "respond"]
+    assert all(lane["pending"] == lane["running"] == lane["tokens_1h"] == 0 and lane["items"] == [] for lane in lanes)
+
+
+def test_agents_lanes(client, conn, seeded):
+    # seeded: one ok triage step (verdict malicious) on case 1.
+    conn.execute("UPDATE alerts SET injection_flags = '{ignore_previous}' WHERE id = %s", (seeded[0],))
+    conn.execute("INSERT INTO jobs (kind, case_id, status) VALUES ('investigate', 1, 'running'), "
+                 "('respond', 1, 'dead')")
+    conn.execute("INSERT INTO agent_steps (case_id, agent, status, output, created_at) VALUES "
+                 "(1, 'respond', 'rejected', NULL, now() - interval '1 minute'), "
+                 "(1, 'respond', 'error', '{\"error\": \"<b>boom</b>\"}', now())")
+    conn.execute("INSERT INTO actions (case_id, kind, target, rationale, proposed_by, status) VALUES "
+                 "(1, 'isolate_container', 'gd-dvwa<script>', 'r', 'agent', 'proposed'), "
+                 "(1, 'block_ip', '10.0.0.9', 'r', 'agent', 'executed')")
+    conn.commit()
+    t, i, r = client.get("/api/agents").json()
+    step = next(x for x in t["items"] if x["kind"] == "step")
+    assert (step["case_id"], step["status"], step["verdict"], step["injected"]) == (1, "ok", "malicious", True)
+    want = conn.execute("SELECT count(*) AS n FROM jobs WHERE kind = 'triage' AND status = 'pending'").fetchone()["n"]
+    assert t["pending"] == want and t["tokens_1h"] == step["tokens"]
+    assert i["running"] == 1 and (i["items"][0]["kind"], i["items"][0]["case_id"]) == ("job", 1)
+    assert r["running"] == 0 and r["pending"] == 0  # a dead job is neither
+    assert r["items"][0]["kind"] == "action" and r["items"][0]["label"] == "isolate_container gd-dvwa<script>"
+    assert [x["status"] for x in r["items"][1:]] == ["error", "rejected"]  # newest first
+    assert r["items"][1]["error"] == "<b>boom</b>" and r["items"][2]["error"] is None
+    assert len(r["items"]) == 3  # the executed action is not waiting
+
+
+def test_agents_caps_and_keeps_live_items_first(client, conn, seeded):
+    for _ in range(6):
+        conn.execute("INSERT INTO agent_steps (case_id, agent, status) VALUES (1, 'investigate', 'ok')")
+    conn.execute("INSERT INTO jobs (kind, case_id, status) VALUES ('investigate', 1, 'running')")
+    conn.commit()
+    items = client.get("/api/agents").json()[1]["items"]
+    assert len(items) == 5 and items[0]["kind"] == "job"
