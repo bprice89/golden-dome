@@ -11,6 +11,10 @@ C=/tmp/dvwa.cookies; rm -f $C
 tok(){ grep -oP "user_token. value=.\K[a-f0-9]+"; }
 T=$(curl -s -m 30 -c $C http://gd-dvwa/login.php | tok)
 curl -s -m 30 -b $C -c $C -d "username=admin&password=password&Login=Login&user_token=$T" http://gd-dvwa/login.php -o /dev/null
+T=$(curl -s -m 30 -b $C -c $C http://gd-dvwa/setup.php | tok)
+curl -s -m 30 -b $C -c $C -d "create_db=Create+%2F+Reset+Database&user_token=$T" http://gd-dvwa/setup.php -o /dev/null
+T=$(curl -s -m 30 -c $C http://gd-dvwa/login.php | tok)
+curl -s -m 30 -b $C -c $C -d "username=admin&password=password&Login=Login&user_token=$T" http://gd-dvwa/login.php -o /dev/null
 T=$(curl -s -m 30 -b $C -c $C http://gd-dvwa/security.php | tok)
 curl -s -m 30 -b $C -c $C -d "security=low&seclev_submit=Submit&user_token=$T" http://gd-dvwa/security.php -o /dev/null
 '
