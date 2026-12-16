@@ -16,7 +16,10 @@ services:
     container_name: gd-k8s
     hostname: acme-node
     restart: unless-stopped
-    privileged: true  # k3s needs it; it is also what makes the node container the escape target
+    # Sysbox runs the node user-namespaced: k3s gets the privileges it needs INSIDE the container, but a
+    # breakout from a pod lands on the node, not the lab VM (no real privilege, no VM devices). The escape
+    # target is still the node; the VM is out of reach.
+    runtime: sysbox-runc
     # Internal networks have no default route, so k3s must be told its address.
     command:
       - server

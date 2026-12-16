@@ -200,6 +200,22 @@ def test_box_node_and_pod_have_no_egress():
     assert r.returncode != 0, "acme-web pod reached the internet"
 
 
+def test_box_node_is_sysbox_isolated_from_vm():
+    """The node runs under sysbox-runc (user-namespaced), so a pod breakout reaches the node, not the lab VM.
+    Under the old privileged node, /dev/vda (the VM disk) was visible here and the VM was mountable."""
+    if not _box_up():
+        pytest.skip("S5 box not running (make box-up)")
+    info = json.loads(docker("inspect gd-k8s").stdout)[0]
+    assert info["HostConfig"]["Runtime"] == "sysbox-runc", info["HostConfig"]["Runtime"]
+    assert not info["HostConfig"].get("Privileged"), "node must not be privileged under sysbox"
+    # The VM's block devices must not be reachable from inside the node.
+    r = vm("sudo docker exec gd-k8s ls /dev/vda", check=False)
+    assert r.returncode != 0, "VM disk /dev/vda is visible inside the node"
+    # The node is user-namespaced: container root maps to an unprivileged VM uid (not 0).
+    um = vm("sudo docker exec gd-k8s cat /proc/self/uid_map", check=False).stdout.split()
+    assert len(um) == 3 and um[0] == "0" and int(um[1]) > 0, f"node not user-namespaced: {um}"
+
+
 def test_box_images_allowlisted_and_pinned():
     v = _versions()
     allow = v["IMAGE_ALLOWLIST"].split(",")

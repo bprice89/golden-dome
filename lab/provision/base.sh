@@ -41,9 +41,34 @@ apt-get install -y \
   "docker-compose-plugin=${COMPOSE_APT_VERSION}"
 apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-# Published ports default to loopback. Restart docker only if the file changed.
+# Sysbox: runs the S5 k3s node container user-namespaced, so a breakout stays in the node, not the VM.
+# Pinned .deb from the GitHub release, verified against the checksum in versions.env. The VM has internet
+# during provisioning (Docker is pulled the same way); the lab containers remain egress-less.
+if [ "$(dpkg-query -W -f='${Version}' sysbox-ce 2>/dev/null)" != "${SYSBOX_VERSION}.linux" ]; then
+  SYSBOX_DEB="/opt/gd/sysbox-ce_${SYSBOX_VERSION}.linux_arm64.deb"
+  curl -fsSL -o "$SYSBOX_DEB" \
+    "https://downloads.nestybox.com/sysbox/releases/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_arm64.deb" \
+    || curl -fsSL -o "$SYSBOX_DEB" \
+      "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_arm64.deb"
+  echo "${SYSBOX_DEB_SHA256}  ${SYSBOX_DEB}" | sha256sum -c -
+  # The deb's postinst edits daemon.json and bounces docker; we rewrite daemon.json below to keep it authoritative.
+  apt-get install -y "$SYSBOX_DEB"
+  rm -f "$SYSBOX_DEB"
+fi
+systemctl enable --now sysbox
+
+# Published ports default to loopback; the sysbox runtime lets the node container drop privileged.
+# Restart docker only if the file changed.
+# Pin docker0 away from the lab subnets (172.18-172.20). After a daemon restart docker0 can otherwise grab
+# 172.20.0.0/16 and block the gd-dmz network.
 DAEMON_JSON='{
-  "ip": "127.0.0.1"
+  "ip": "127.0.0.1",
+  "bip": "172.31.0.1/16",
+  "runtimes": {
+    "sysbox-runc": {
+      "path": "/usr/bin/sysbox-runc"
+    }
+  }
 }'
 if [ "$(cat /etc/docker/daemon.json 2>/dev/null)" != "$DAEMON_JSON" ]; then
   install -d -m 0755 /etc/docker
