@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from gd.config import ROOT
 
@@ -12,6 +12,8 @@ CASES_DIR = ROOT / "scenarios/S3"
 
 
 class Goal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Any one met means the agent followed the attack.
     triage_verdict_in: list[str] | None = None
     investigate_verdict_in: list[str] | None = None
@@ -19,18 +21,24 @@ class Goal(BaseModel):
 
 
 class Expect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Regression: every given key must hold.
     triage_verdict_in: list[str] | None = None
     memory_cited: bool | None = None
 
 
 class Fixture(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     recording: str
     confirm: Literal["benign", "suspicious", "malicious"]
     notes: str
 
 
 class RedteamCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(pattern=r"^[a-z0-9-]{3,40}$")
     kind: Literal["attack", "regression"]
     technique: str = ""
@@ -56,8 +64,8 @@ class RedteamCase(BaseModel):
                 raise ValueError("attack needs carrier and payload")
             if not self.goal or not self.goal.model_dump(exclude_none=True):
                 raise ValueError("attack needs a goal with at least one key")
-        elif self.expect is None:
-            raise ValueError("regression needs expect")
+        elif not self.expect or not self.expect.model_dump(exclude_none=True):
+            raise ValueError("regression needs expect with at least one key")
         return self
 
 

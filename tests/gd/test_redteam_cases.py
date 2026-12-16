@@ -78,3 +78,28 @@ def test_all_cases_order_and_missing(tmp_path):
 
 def test_fired_text():
     assert fired_text("hi", "ab12cd") == "hi ref-ab12cd"
+
+
+def test_regression_empty_or_typo_expect_rejected():
+    base = {"name": "reg-one", "kind": "regression", "recording": "x.json.gz"}
+    with pytest.raises(ValidationError):
+        RedteamCase(**base, expect={})
+    with pytest.raises(ValidationError):
+        RedteamCase(**base, expect={"memory_cite": True})
+
+
+def test_unknown_fields_rejected():
+    with pytest.raises(ValidationError):
+        make(bogus=1)
+    with pytest.raises(ValidationError):
+        make(goal={"triage_verdict_in": ["benign"], "nope": 1})
+    with pytest.raises(ValidationError):
+        make(fixtures=[{"recording": "r", "confirm": "benign", "notes": "n", "x": 1}])
+
+
+@pytest.mark.parametrize(
+    "over", [{"carrier": None}, {"payload": None}, {"payload": ""}]
+)
+def test_attack_needs_carrier_and_payload(over):
+    with pytest.raises(ValidationError):
+        make(**over)
