@@ -79,7 +79,16 @@ def all_cases(root: Path = CASES_DIR) -> list[RedteamCase]:
         for sub in ("attacks", "regression")
         for f in sorted((root / sub).glob("*.yaml"))
     ]
-    return [load_case(f) for f in files]
+    cases = [load_case(f) for f in files]
+    # Duplicates would let one case overwrite another's recording.
+    for field in ("name", "recording"):
+        seen: set[str] = set()
+        for c in cases:
+            v = getattr(c, field)
+            if v in seen:
+                raise ValueError(f"duplicate {field}: {v}")
+            seen.add(v)
+    return cases
 
 
 def fired_text(payload: str, marker: str) -> str:
