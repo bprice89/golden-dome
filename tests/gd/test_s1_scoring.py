@@ -135,3 +135,24 @@ def test_step_points_at_its_alert_when_one_exists():
         return []
     a = s1.score(STEPS, exp, search, dvwa_ip="x")[0]
     assert (a.ttd_s, a.doc_id, a.doc_index) == (2.0, "alert", "wazuh-alerts-*")
+
+
+def test_subs_dict_substitutes_named_placeholders():
+    # The generalized scorer takes a subs dict (S5 passes {node_ip}); each {key} must be replaced.
+    item = {"index": "alerts", "field_equals": {"host.ip": "{node_ip}"}, "text_contains": ["{marker}"]}
+    q = s1.build_query(item, "MK", subs={"node_ip": "172.19.250.50"})
+    terms = [f for f in q["bool"]["filter"]]
+    assert {"term": {"host.ip": "172.19.250.50"}} in terms
+    assert {"match_phrase": {"full_log": "MK"}} in terms
+
+
+def test_subs_scores_end_to_end_with_node_ip():
+    exp = {"steps": [dict(EXPECTED["steps"][0],
+                          expect_any=[{"index": "alerts", "field_equals": {"host.ip": "{node_ip}"}}]),
+                     EXPECTED["steps"][1]]}
+
+    def search(index, query):
+        return [{"_id": "n", "@timestamp": "2026-12-04T16:00:03.000Z"}] \
+            if '"172.19.250.50"' in json.dumps(query) else []
+    a = s1.score(STEPS, exp, search, subs={"node_ip": "172.19.250.50"})[0]
+    assert (a.detected, a.ttd_s, a.doc_id) == (True, 3.0, "n")

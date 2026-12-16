@@ -408,16 +408,29 @@ function initTabs() {
   let saved = null;
   try { saved = localStorage.getItem("gd.bottomTab"); } catch { /* storage off */ }
   showTab(saved || "agents");
+  const sel = $("scen-sel");
+  if (sel) {
+    sel.value = scen;
+    sel.addEventListener("change", () => {
+      scen = sel.value;
+      try { localStorage.setItem("gd-scen", scen); } catch { /* storage off */ }
+      panelState("p-s1").sig = null;  // force a repaint even if the new scenario's shape matches
+      loadCoverage();
+    });
+  }
 }
 
-// ---------- S1 coverage ----------
+// ---------- attack-run coverage ----------
 
-// S1 KPIs come from /api/coverage (the scoreboard never waits on the indexer).
+// Which scenario the attack-run panel scores. Persisted so a reload keeps your pick.
+let scen = localStorage.getItem("gd-scen") || "S1";
+
+// KPIs come from /api/coverage?scenario=<scen> (the scoreboard never waits on the indexer).
 function s1Kpis(d, err) {
   if (err) {
     for (const k of ["k-s1", "k-ttd", "k-ttt"]) kpi(k, "–", `coverage error: ${err}`, "hot");
   } else if (!d.run) {
-    kpi("k-s1", d.incomplete_run ? "…" : "–", d.incomplete_run ? `run ${d.incomplete_run} in progress or aborted` : "no S1 run yet");
+    kpi("k-s1", d.incomplete_run ? "…" : "–", d.incomplete_run ? `run ${d.incomplete_run} in progress or aborted` : `no ${scen} run yet`);
     kpi("k-ttd", "–"); kpi("k-ttt", "–");
   } else {
     kpi("k-s1", `${d.caught}/${d.total}`, d.incomplete_run ? `run ${d.run} · newer run ${d.incomplete_run} unfinished` : `run ${d.run}`,
@@ -430,7 +443,7 @@ function s1Kpis(d, err) {
 
 async function loadCoverage() {
   try {
-    const d = await getJSON("/api/coverage");
+    const d = await getJSON(`/api/coverage?scenario=${scen}`);
     s1Kpis(d);
     renderCoverage(d);
     markOk("p-s1");
@@ -448,7 +461,7 @@ function renderCoverage(d) {
   if (!d.run) {
     steps.replaceChildren(el("div", { class: "empty" }, d.incomplete_run
       ? `Run ${d.incomplete_run} has not recorded every step yet (in progress, or aborted). Scores appear when it finishes.`
-      : "No S1 run yet. Run make s1 to score detection here."));
+      : `No ${scen} run yet. Run make ${scen.toLowerCase()} to score detection here.`));
     tiles.replaceChildren();
     return;
   }

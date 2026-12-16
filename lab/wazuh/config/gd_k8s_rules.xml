@@ -1,0 +1,74 @@
+<!-- S5 box: Kubernetes API audit events (audit.k8s.io/v1, JSON lines from the node's apiserver, tailed by the
+     VM agent). The cluster's own components (kube-system, kyverno service accounts, nodes) never alert. -->
+<group name="kubernetes,k8s_audit,">
+  <rule id="100200" level="0">
+    <decoded_as>json</decoded_as>
+    <location>/var/log/gd-hosts/gd-k8s/audit.log</location>
+    <field name="kind">^Event$</field>
+    <description>K8s audit event</description>
+  </rule>
+
+  <!-- A workload's service account (not a cluster component) acting through the API. -->
+  <rule id="100201" level="0">
+    <if_sid>100200</if_sid>
+    <field name="user.username">^system:serviceaccount:</field>
+    <field name="user.username" negate="yes">^system:serviceaccount:kube-system:|^system:serviceaccount:kyverno:|^system:serviceaccount:policy-reporter:</field>
+    <description>K8s audit: workload service account request</description>
+  </rule>
+
+  <rule id="100202" level="10">
+    <if_sid>100201</if_sid>
+    <field name="objectRef.resource">^secrets$</field>
+    <field name="verb">^get$|^list$|^watch$</field>
+    <description>K8s audit: $(user.username) $(verb) secrets in $(objectRef.namespace)</description>
+    <mitre><id>T1552.007</id></mitre>
+  </rule>
+
+  <!-- Apps rarely create pods themselves; controllers do (and run as kube-system accounts). -->
+  <rule id="100203" level="7">
+    <if_sid>100201</if_sid>
+    <field name="objectRef.resource">^pods$</field>
+    <field name="verb">^create$</field>
+    <field name="responseStatus.code">^201$</field>
+    <description>K8s audit: $(user.username) created a pod in $(objectRef.namespace)</description>
+    <mitre><id>T1610</id></mitre>
+  </rule>
+
+  <rule id="100204" level="12">
+    <if_sid>100203</if_sid>
+    <regex type="pcre2">"privileged":\s*true|"hostPID":\s*true|"hostNetwork":\s*true|"hostPath":\s*\{</regex>
+    <description>K8s audit: $(user.username) created a privileged or host-access pod in $(objectRef.namespace)</description>
+    <mitre><id>T1610</id><id>T1611</id></mitre>
+  </rule>
+
+  <!-- Interactive access into a pod, by anyone. -->
+  <rule id="100205" level="5">
+    <if_sid>100200</if_sid>
+    <field name="objectRef.subresource">^exec$|^attach$</field>
+    <description>K8s audit: $(user.username) opened $(objectRef.subresource) into $(objectRef.namespace)/$(objectRef.name)</description>
+    <mitre><id>T1609</id></mitre>
+  </rule>
+
+  <!-- Kyverno results via policy-reporter -> sink -> policy.json (lab/k8s/policy-sink.yaml). -->
+  <rule id="100210" level="0">
+    <decoded_as>json</decoded_as>
+    <location>/var/log/gd-hosts/gd-k8s/policy.json</location>
+    <field name="source">Kyverno</field>
+    <description>Kyverno policy result</description>
+  </rule>
+
+  <!-- "status" and "severity" are Wazuh-reserved static fields, so match the raw JSON with pcre2. -->
+  <rule id="100211" level="7">
+    <if_sid>100210</if_sid>
+    <regex type="pcre2">"status":"fail"</regex>
+    <description>Kyverno: $(policy) failed - $(message)</description>
+    <mitre><id>T1610</id></mitre>
+  </rule>
+
+  <rule id="100212" level="10">
+    <if_sid>100211</if_sid>
+    <regex type="pcre2">"severity":"(high|critical)"</regex>
+    <description>Kyverno (high): $(policy) failed - $(message)</description>
+    <mitre><id>T1610</id></mitre>
+  </rule>
+</group>

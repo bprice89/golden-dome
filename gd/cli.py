@@ -69,6 +69,34 @@ def _s2_check(conn, run: str | None) -> int:
     return 0 if r["recognized"] else 1
 
 
+def _s5_score(settings, run: str | None) -> int:
+    from gd.connectors.wazuh import WazuhConnector
+    from gd.scenarios import s1, s5
+    runs = s1.runs(s5.RUNS_DIR)
+    path = Path(run) if run else (runs[-1] if runs else None)
+    if path is None or not (path / "steps.jsonl").is_file():
+        print("no S5 run found (make box-up then make s5)", file=sys.stderr)
+        return 1
+    steps = s1.load_steps(path)
+    node_ip = s5.load_node_ip(path) or ""
+    wazuh = WazuhConnector(settings.indexer_url, settings.indexer_user, settings.indexer_password)
+    try:
+        scores = s5.score(steps, s5.load_expected(), wazuh.search, node_ip)
+    except ValueError:  # steps.jsonl present but incomplete (run.sh crashed mid-chain)
+        print(f"run {path.name} is incomplete; re-run make s5", file=sys.stderr)
+        return 1
+    except Exception as e:  # indexer down/unreachable: one line, not a traceback
+        print(f"scoring failed (indexer reachable?): {type(e).__name__}", file=sys.stderr)
+        return 1
+    missed = 0
+    for r in scores:
+        ttd = f"{r.ttd_s:.0f}s" if r.ttd_s is not None else "-"
+        print(f"{'OK ' if r.detected else 'MISS'} {r.name:<22} {r.technique:<8} ttd={ttd}")
+        missed += not r.detected
+    print(f"run {path.name}: {len(scores) - missed}/{len(scores)} steps detected")
+    return 0 if missed == 0 else 1
+
+
 executor_send = executor_client.send  # tests swap in a fake executor
 
 
@@ -146,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     rej.add_argument("--note", required=True)
     sub.add_parser("s2-check", help="was the newest S2 run recognized from memory?").add_argument(
         "run", nargs="?", help="runs/S2/<ts> (default: newest)")
+    sub.add_parser("s5-score", help="score the newest S5 (Breakout box) run against the indexer").add_argument(
+        "run", nargs="?", help="runs/S5/<ts> (default: newest)")
     args = p.parse_args(argv)
     if args.cmd == "close" and not args.reason.strip():
         print("closing a case needs a reason", file=sys.stderr)
@@ -158,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         print("a reason/note is required", file=sys.stderr)
         return 2
     settings = load_settings()
+    if args.cmd == "s5-score":  # scoring reads the indexer only, no database
+        return _s5_score(settings, args.run)
     with connect(settings) as conn:
         if args.cmd == "actions":
             return _actions(conn, args.case)

@@ -3,6 +3,8 @@ import glob
 import json
 import re
 
+import pytest
+
 from conftest import docker, vm
 
 
@@ -164,3 +166,46 @@ def test_dockerfile_digests_match_versions_env():
             known = {**pinned, v["DVWA_IMAGE"].split("@")[0]: v["DVWA_IMAGE"]}
             assert repo in known, f"{f}: {repo} not recorded in versions.env"
             assert ref == known[repo], f"{f}: digest drift for {repo}"
+
+
+# ---- S5 box (optional; a separate compose project gdk8s). Tests skip when the box is down. ----
+
+def _box_up() -> bool:
+    return "gd-k8s" in docker("ps --filter name=gd-k8s --format '{{.Names}}'").stdout.split()
+
+
+def _kubectl(args: str, check: bool = True):
+    return vm(f"sudo docker exec gd-k8s kubectl {args}", check=check)
+
+
+def test_box_network_membership_and_no_published_ports():
+    if not _box_up():
+        pytest.skip("S5 box not running (make box-up)")
+    # The node sits on the attacker and DMZ networks only — never gd-internal (the crown-jewel segment).
+    assert set(_nets("gd-k8s")) == {"gd-attacker", "gd-dmz"}, _nets("gd-k8s")
+    ports = json.loads(docker("inspect gd-k8s").stdout)[0]["NetworkSettings"]["Ports"] or {}
+    published = [p for p, b in ports.items() if b]
+    assert published == [], f"gd-k8s publishes ports to the VM: {published}"
+
+
+def test_box_node_and_pod_have_no_egress():
+    if not _box_up():
+        pytest.skip("S5 box not running (make box-up)")
+    # Node: internal networks only, so no route off the VM.
+    pid = _pid("gd-k8s")
+    r = vm(f"sudo nsenter -t {pid} -n curl -sS -m 5 -o /dev/null https://1.1.1.1", check=False)
+    assert r.returncode in (7, 28), f"gd-k8s egress rc={r.returncode}"
+    # Pod: a workload reaching the internet would mean the node routes out. curl is in the app image.
+    r = _kubectl("-n acme-web exec deploy/acme-status -- curl -sS -m 5 -o /dev/null https://1.1.1.1", check=False)
+    assert r.returncode != 0, "acme-web pod reached the internet"
+
+
+def test_box_images_allowlisted_and_pinned():
+    v = _versions()
+    allow = v["IMAGE_ALLOWLIST"].split(",")
+    refs = [v["K3S_IMAGE"], v["POLICY_REPORTER_IMAGE"]]
+    refs += [f"reg.kyverno.io/kyverno/{x}" for x in v["KYVERNO_IMAGES"].split(",")]
+    for ref in refs:
+        assert "@sha256:" in ref, f"{ref} not digest-pinned"
+        repo = ref.split("@")[0].split(":")[0]
+        assert any(fnmatch.fnmatch(repo, a) for a in allow), f"{repo} not allowlisted"

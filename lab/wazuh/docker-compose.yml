@@ -55,6 +55,7 @@ services:
       - ./config/wazuh_manager.conf:/wazuh-config-mount/etc/ossec.conf:ro
       # Local rules for Falco events (decoded by the built-in json decoder).
       - ./config/gd_falco_rules.xml:/var/ossec/etc/rules/gd_falco_rules.xml:ro
+      - ./config/gd_k8s_rules.xml:/var/ossec/etc/rules/gd_k8s_rules.xml:ro
       # Runs after the image's filebeat init: turns the archives fileset on.
       - ./config/enable-archives.sh:/etc/cont-init.d/1-filebeat-archives:ro
 

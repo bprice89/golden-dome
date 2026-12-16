@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 
 from gd.config import ROOT
 from gd.mission.app import _Headers
-from gd.scenarios import s1
+from gd.scenarios import s1, s5
 
 PORT = 8901
 STATIC = Path(__file__).parent / "static"
@@ -29,12 +29,19 @@ TAIL_BYTES = 64 * 1024
 KILL_GRACE_S = 5
 
 
+def _steps(spec: dict) -> list[dict]:
+    return [{k: st.get(k, "") for k in ("name", "technique", "host", "explain")} for st in spec["steps"]]
+
+
 def default_scenarios() -> dict:
-    spec = s1.load_expected()
-    return {"S1": {"title": "Web exploit on DVWA -> credential theft -> pivot to SSH/Redis -> persistence",
-                   "script": ROOT / "scenarios" / "S1" / "run.sh", "runs": s1.RUNS_DIR,
-                   "steps": [{k: st.get(k, "") for k in ("name", "technique", "host", "explain")}
-                             for st in spec["steps"]]}}
+    return {
+        "S1": {"title": "Web exploit on DVWA -> credential theft -> pivot to SSH/Redis -> persistence",
+               "script": ROOT / "scenarios" / "S1" / "run.sh", "runs": s1.RUNS_DIR,
+               "steps": _steps(s1.load_expected())},
+        "S5": {"title": "Breakout box: web RCE -> steal SA token -> read secrets -> privileged pod -> node root",
+               "script": ROOT / "scenarios" / "S5" / "run.sh", "runs": s5.RUNS_DIR,
+               "steps": _steps(s5.load_expected())},
+    }
 
 
 class Runner:

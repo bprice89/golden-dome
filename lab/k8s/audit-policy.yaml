@@ -1,0 +1,20 @@
+# API audit policy for the S5 box: only what the breakout story needs, so the log stays small.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  # Node and controller chatter: skip.
+  - level: None
+    users: ["system:kube-proxy", "system:apiserver"]
+  - level: None
+    userGroups: ["system:nodes"]
+  - level: Metadata  # who read which secret (never the secret body)
+    resources: [{ group: "", resources: [secrets] }]
+  - level: Request  # pod specs as created: privileged, hostPID, hostPath show here
+    verbs: [create, update, patch]
+    resources: [{ group: "", resources: [pods] }]
+  - level: Metadata
+    resources: [{ group: "", resources: [pods/exec, pods/attach, serviceaccounts/token] }]
+  - level: Metadata  # RBAC changes
+    resources: [{ group: rbac.authorization.k8s.io }]
+  - level: None

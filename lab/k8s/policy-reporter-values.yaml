@@ -1,0 +1,14 @@
+# Values for the policy-reporter chart (lab/k8s/policy-reporter.yaml is rendered from these; see its header).
+# Only the webhook target: every Kyverno result goes to the in-cluster receiver, which appends it to a
+# node log the VM's Wazuh agent tails.
+image:
+  tag: "3.11.2"
+  pullPolicy: IfNotPresent
+ui: { enabled: false }
+plugin: { kyverno: { enabled: false } }
+metrics: { enabled: false }
+target:
+  webhook:
+    webhook: http://gd-policy-sink.policy-reporter.svc:8080/
+    minimumSeverity: ""
+    skipExistingOnStartup: false

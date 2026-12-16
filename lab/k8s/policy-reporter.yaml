@@ -1,0 +1,324 @@
+# Rendered from the policy-reporter chart 3.11.2 (sha256 0806acbff3dab57de25dfbfeb3a6e0cb7c132afb84a6d1d6c9c0a36aea9bab8c)
+# with lab/k8s/policy-reporter-values.yaml:
+#   helm template policy-reporter policy-reporter-3.11.2.tgz -n policy-reporter -f lab/k8s/policy-reporter-values.yaml
+# Re-render after changing the values; do not edit by hand.
+---
+---
+# Source: policy-reporter/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: policy-reporter
+  namespace: policy-reporter
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+---
+# Source: policy-reporter/templates/config-secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: policy-reporter-config
+  namespace: policy-reporter
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+type: Opaque
+stringData:
+  # Slimmed from the chart's rendered Secret to only what the box uses: forward Kyverno results to the
+  # in-cluster sink. The chart emitted every disabled target with empty credential keys; dropped here so the
+  # manifest is readable and carries no secret-shaped blobs.
+  config.yaml: |
+    rest:
+      waitForInitialReports: false
+    target:
+      webhook:
+        config:
+          webhook: "http://gd-policy-sink.policy-reporter.svc:8080/"
+          skipTLS: false
+          keepalive:
+            interval: "0"
+        skipExistingOnStartup: false
+    sourceFilters:
+      - selector:
+          sources:
+            - kyverno
+            - KyvernoValidatingPolicy
+            - KyvernoImageValidatingPolicy
+        uncontrolledOnly: true
+    worker: 5
+    leaderElection:
+      enabled: false
+    logging:
+      server: false
+      encoding: console
+      logLevel: 0
+---
+# Source: policy-reporter/templates/clusterrole.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+  name: policy-reporter
+rules:
+- apiGroups:
+  - 'openreports.io'
+  resources:
+  - reports
+  - reports/status
+  - clusterreports
+  - clusterreports/status
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - wgpolicyk8s.io
+  resources:
+  - policyreports
+  - policyreports/status
+  - clusterpolicyreports
+  - clusterpolicyreports/status
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - namespaces
+  verbs:
+  - list
+- apiGroups:
+  - policyreporter.kyverno.io
+  resources:
+  - targetconfigs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+- apiGroups:
+  - 'batch'
+  resources:
+  - jobs
+  verbs:
+  - get
+- apiGroups:
+  - 'apps'
+  resources:
+  - replicasets
+  verbs:
+  - get
+---
+# Source: policy-reporter/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: policy-reporter
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+roleRef:
+  kind: ClusterRole
+  name: policy-reporter
+  apiGroup: rbac.authorization.k8s.io
+subjects:
+- kind: "ServiceAccount"
+  name: policy-reporter
+  namespace: policy-reporter
+---
+# Source: policy-reporter/templates/secret-role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+  name: policy-reporter-secret-reader
+  namespace: policy-reporter
+rules:
+- apiGroups: ['']
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - watch
+---
+# Source: policy-reporter/templates/secret-rolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: policy-reporter-secret-reader
+  namespace: policy-reporter
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+roleRef:
+  kind: Role
+  name: policy-reporter-secret-reader
+  apiGroup: rbac.authorization.k8s.io
+subjects:
+- kind: "ServiceAccount"
+  name: policy-reporter
+  namespace: policy-reporter
+---
+# Source: policy-reporter/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: policy-reporter
+  namespace: policy-reporter
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+---
+# Source: policy-reporter/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy-reporter
+  namespace: policy-reporter
+  labels:
+    app.kubernetes.io/name: policy-reporter
+    app.kubernetes.io/instance: policy-reporter
+    app.kubernetes.io/version: "3.11.2"
+    app.kubernetes.io/component: reporting
+    app.kubernetes.io/part-of: policy-reporter
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: policy-reporter-3.11.2
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: policy-reporter
+      app.kubernetes.io/instance: policy-reporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: policy-reporter
+        app.kubernetes.io/instance: policy-reporter
+        app.kubernetes.io/version: "3.11.2"
+        app.kubernetes.io/part-of: policy-reporter
+        helm.sh/chart: policy-reporter-3.11.2
+    spec:
+      serviceAccountName: policy-reporter
+      automountServiceAccountToken: true
+      securityContext:
+        fsGroup: 1234
+      containers:
+        - name: policy-reporter
+          image: "ghcr.io/kyverno/policy-reporter:3.11.2"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1234
+            seccompProfile:
+              type: RuntimeDefault
+          args:
+            - --port=8080
+            - --config=/app/config.yaml
+            - --dbfile=/sqlite/database.db
+            - --metrics-enabled=false
+            - --rest-enabled=false
+            - --profile=false
+            - --lease-name=policy-reporter
+            - --template-dir=/app/templates
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+          resources:
+            {}
+          volumeMounts:
+          - name: sqlite
+            mountPath: /sqlite
+          - name: config-file
+            mountPath: /app/config.yaml
+            subPath: config.yaml
+            readOnly: true
+          - name: tmp
+            mountPath: /tmp
+          env:
+          - name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+      volumes:
+      - name: sqlite
+        emptyDir: {}
+      - name: config-file
+        secret:
+          secretName: policy-reporter-config
+          optional: true
+      - name: tmp
+        emptyDir: {}

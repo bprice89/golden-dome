@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check executor-up executor-down
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -17,6 +17,22 @@ vm-shell:
 
 test:
 	uv run pytest tests/lab -m "not slow"
+
+# S5 box (lab/k8s/box.md): one-node k3s cluster on the lab networks. box-reset gives new flags.
+box-up:
+	limactl shell $(VM) -- sudo bash /mnt/lab/k8s/box-up.sh
+
+box-down:
+	limactl shell $(VM) -- sudo bash /mnt/lab/k8s/box-down.sh
+
+box-reset: box-down box-up
+
+box-mode:
+	limactl shell $(VM) -- sudo bash /mnt/lab/k8s/box-mode.sh $(MODE)
+
+# Reads the flag from the terminal so it never lands in shell history or argv.
+box-check:
+	@read -r -p "flag: " f && printf '%s\n' "$$f" | limactl shell $(VM) -- sudo bash /mnt/lab/k8s/box-check.sh
 
 COMPOSE := sudo docker compose -p gdlab --env-file /mnt/lab/versions.env -f /mnt/lab/compose/lab.yml
 
@@ -68,6 +84,13 @@ restart:
 # Runs the S1 attack chain from gd-kali; writes runs/S1/<ts>/steps.jsonl.
 s1:
 	bash scenarios/S1/run.sh
+
+# S5 "Breakout" box attack chain (needs the box up: make box-up). make box-score prints the scored run.
+s5:
+	bash scenarios/S5/run.sh
+
+box-score:
+	uv run python -m gd.cli s5-score
 
 # Benign nightly backup on gd-postgres; s2-check scores the newest run (or RUN=runs/S2/<ts>).
 s2:

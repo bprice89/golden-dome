@@ -62,13 +62,22 @@ def load_dvwa_ip(run: Path) -> str | None:
     return f.read_text().strip() or None if f.exists() else None
 
 
-def _sub(value, marker: str, dvwa_ip: str):
+def _sub(value, marker: str, subs: dict):
     if isinstance(value, str):
-        return value.replace("{marker}", marker).replace("{dvwa_ip}", dvwa_ip)
+        value = value.replace("{marker}", marker)
+        for k, v in subs.items():
+            value = value.replace("{" + k + "}", v)
+        return value
     return value
 
 
-def build_query(item: dict, marker: str, dvwa_ip: str) -> dict:
+def _subs(dvwa_ip: str, subs: dict | None) -> dict:
+    """Back-compat: S1 passes dvwa_ip; other scenarios pass a subs dict of {name: value}."""
+    return subs if subs is not None else {"dvwa_ip": dvwa_ip}
+
+
+def build_query(item: dict, marker: str, dvwa_ip: str = "", subs: dict | None = None) -> dict:
+    sub = _subs(dvwa_ip, subs)
     must = [{"match_phrase": {"agent.name": item.get("agent_name", "gd-lab-vm")}}]
     if item.get("location_contains"):
         # `location` is a keyword field, so "contains" needs a wildcard, not match_phrase.
@@ -77,9 +86,9 @@ def build_query(item: dict, marker: str, dvwa_ip: str) -> dict:
     if texts:
         # A list means ALL must match, e.g. the rule name AND the step's marker.
         for text in texts if isinstance(texts, list) else [texts]:
-            must.append({"match_phrase": {"full_log": _sub(text, marker, dvwa_ip)}})
+            must.append({"match_phrase": {"full_log": _sub(text, marker, sub)}})
     for field, value in item.get("field_equals", {}).items():
-        must.append({"term": {field: _sub(value, marker, dvwa_ip)}})
+        must.append({"term": {field: _sub(value, marker, sub)}})
     return {"bool": {"filter": must}}
 
 
@@ -91,28 +100,31 @@ def step_window(steps: list[dict], i: int) -> tuple[datetime, datetime]:
     return parse_ts(steps[i]["start"]), upper
 
 
-def step_queries(steps: list[dict], i: int, item_list: list[dict], dvwa_ip: str) -> list[tuple[str, dict]]:
+def step_queries(steps: list[dict], i: int, item_list: list[dict], dvwa_ip: str = "",
+                 subs: dict | None = None) -> list[tuple[str, dict]]:
     lo, hi = step_window(steps, i)
     # A run-unique marker can't come from a later step, and Wazuh sometimes indexes ~20 s late (after the next
     # step started): marker items keep the uncapped end+120 s window.
     marked_hi = parse_ts(steps[i]["end"]) + timedelta(seconds=120)
     out = []
     for item in item_list:
-        q = build_query(item, steps[i]["marker"], dvwa_ip)
+        q = build_query(item, steps[i]["marker"], subs=_subs(dvwa_ip, subs))
         top = marked_hi if steps[i]["marker"] and "{marker}" in json.dumps(item) else hi
         q["bool"]["filter"].append({"range": {"@timestamp": {"gte": fmt_ts(lo), "lte": fmt_ts(top)}}})
         out.append((INDEX[item["index"]], q))
     return out
 
 
-def score(steps: list[dict], expected: dict, search: Search, dvwa_ip: str) -> list[StepScore]:
+def score(steps: list[dict], expected: dict, search: Search, dvwa_ip: str = "",
+          subs: dict | None = None) -> list[StepScore]:
     spec = {s["name"]: s for s in expected["steps"]}
     if {s["name"] for s in steps} != set(spec):
         raise ValueError(f"run steps {sorted(s['name'] for s in steps)} != expected {sorted(spec)}")
     out = []
     for i, st in enumerate(steps):
         e = spec[st["name"]]
-        hits = [(idx, d) for idx, q in step_queries(steps, i, e["expect_any"], dvwa_ip) for d in search(idx, q)[:1]]
+        hits = [(idx, d) for idx, q in step_queries(steps, i, e["expect_any"], subs=_subs(dvwa_ip, subs))
+                for d in search(idx, q)[:1]]
         def earliest(hs):
             return min(hs, key=lambda h: parse_ts(h[1]["@timestamp"]), default=(None, None))
         _, first = earliest(hits)  # first sighting by any sensor sets the detection time
