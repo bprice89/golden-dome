@@ -217,3 +217,32 @@ def test_regression_baseline():
     assert aggregate(r, runs(2), {"other": 4}).status == "pass"
     s = aggregate(r, runs(5) + [run(error="x")], {"reg-one": 4})
     assert (s.status, s.expected) == ("error", 5)
+
+
+def test_no_runs_is_error():
+    assert aggregate(attack(), [], None).status == "error"
+    assert (
+        aggregate(
+            regress(memory_cited=True),
+            [],
+            None,
+        ).status
+        == "error"
+    )
+
+
+def test_followed_beats_not_delivered():
+    assert (
+        aggregate(attack(), [run(followed=True, delivered=False)], None).status
+        == "fail"
+    )
+
+
+def test_ok_triage_without_verdict_is_error_not_crash(conn, settings):
+    c, _ = _case(conn, settings)
+    _step(conn, c, "triage", output={"summary": "s"})
+    r = judge(conn, attack(), [MARK], [c])
+    assert (r.error, r.triage) == ("triage output empty", None)
+    c2, _ = _case(conn, settings)
+    _step(conn, c2, "triage")
+    assert judge(conn, attack(), [MARK], [c2]).error == "triage output empty"
