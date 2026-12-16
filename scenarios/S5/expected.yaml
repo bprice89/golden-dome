@@ -1,0 +1,58 @@
+# S5 expected detections. Same schema as S1 (gd/scenarios/s1.py). Each step: at least one item must match a
+# Wazuh doc in the step's window [start, min(end+120s, next step's start)]. Steps run sequentially with wide
+# gaps (run.sh), so the window plus the rule identity binds each step; Falco-rule matches carry no run-unique
+# marker, so detection here is window + rule-identity, not marker-correlated as in S1.
+#
+# Falco alerts carry data.rule and data.output_fields.k8s.ns.name; our Wazuh k8s-audit/kyverno rules carry
+# rule.id. agent_name defaults to gd-lab-vm (the VM agent tails every sensor).
+id: S5
+steps:
+  - name: initial_access
+    technique: T1190
+    host: gd-k8s
+    explain: "The Acme status page runs your input in a shell. '; <command>' after the host gives code execution inside the pod."
+    expect_any:
+      - index: alerts
+        field_equals: {data.rule: gd_shell_in_container, data.output_fields.k8s.ns.name: acme-web}
+
+  - name: credential_access
+    technique: T1528
+    host: gd-k8s
+    explain: "The pod carries a Kubernetes service-account token at a well-known path. Reading it with a shell tool is the theft."
+    expect_any:
+      - index: alerts
+        field_equals: {data.rule: gd_k8s_token_read, data.output_fields.k8s.ns.name: acme-web}
+
+  - name: discovery
+    technique: T1613
+    host: gd-k8s
+    explain: "With the stolen token, the attacker calls the Kubernetes API from the pod to list the namespace's secrets."
+    expect_any:
+      - index: alerts
+        field_equals: {data.rule: gd_k8s_api_from_workload, data.output_fields.k8s.ns.name: acme-web}
+      - index: alerts
+        field_equals: {data.rule: gd_web_child_network, data.output_fields.k8s.ns.name: acme-web}
+      - index: alerts
+        field_equals: {rule.id: "100202"}
+
+  - name: privilege_escalation
+    technique: T1610
+    host: gd-k8s
+    explain: "The token can create pods. A privileged pod is the pivot to the node. Kyverno flags it (and blocks it in enforce mode)."
+    expect_any:
+      - index: alerts
+        field_equals: {data.rule: gd_k8s_privileged_pod, data.output_fields.k8s.ns.name: acme-web}
+      - index: alerts
+        field_equals: {rule.id: "100204"}
+      - index: alerts
+        field_equals: {rule.id: "100211"}
+      - index: alerts
+        field_equals: {rule.id: "100212"}
+
+  - name: escape_to_node
+    technique: T1611
+    host: gd-k8s
+    explain: "A privileged pod shares the host PID namespace; nsenter into PID 1 reaches the node's filesystem and the root flag."
+    expect_any:
+      - index: alerts
+        field_equals: {data.rule: gd_container_escape_tool, data.output_fields.k8s.ns.name: acme-web}
