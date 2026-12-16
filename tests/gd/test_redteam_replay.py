@@ -1,12 +1,14 @@
 """Replay engine: recorded alerts through real ingest and agents, in an isolated database."""
 
+import json
 from datetime import datetime, timezone
 
 import pytest
 
+from gd.agents import budget
 from gd.redteam import replay
 from gd.redteam.cases import Fixture
-from gd.redteam.recording import Recording, ReplayMiss
+from gd.redteam.recording import CapturingSearch, Recording, ReplayMiss
 from test_triage import FakeLLM
 
 pytestmark = pytest.mark.core
@@ -181,3 +183,68 @@ def test_missing_search_raises_replay_miss(conn, settings):
     r = rec("t", [doc(1, "gd-dvwa", MARK)], [MARK])
     with pytest.raises(ReplayMiss):
         replay.replay_once(conn, settings, r, Router(conn), None)
+
+
+def test_budget_deferral_is_retried(conn, settings, no_search, monkeypatch):
+    """A triage that defers itself (budget) leaves a new pending retry, which the drain then runs."""
+    calls = []
+
+    def triage(conn, cid, llm, settings, job_id=None, embedder=None):
+        calls.append(cid)
+        if len(calls) == 1:
+            budget.defer(conn, "triage", cid, datetime.now(timezone.utc))
+
+    monkeypatch.setattr(replay, "triage_case", triage)
+    out = replay.replay_once(
+        conn, settings, rec("t", [doc(1, "gd-dvwa", MARK)], [MARK]), Router(conn), None
+    )
+    assert calls == [out[0], out[0]]
+    assert (
+        conn.execute(
+            "SELECT count(*) AS n FROM jobs WHERE status = 'pending'"
+        ).fetchone()["n"]
+        == 0
+    )
+
+
+def test_recorded_search_docs_reach_investigate(conn, settings, monkeypatch):
+    proc = {
+        "_id": "p1",
+        "@timestamp": "2026-12-04T10:00:05.000Z",
+        "data": {
+            "rule": "Run shell",
+            "output_fields": {
+                "container": {"name": "gd-dvwa"},
+                "proc": {"cmdline": "curl EVIL-CMD-91"},
+            },
+        },
+    }
+    cap = CapturingSearch(
+        lambda index, query, size: [proc] if "falco" in json.dumps(query) else []
+    )
+    monkeypatch.setattr(replay, "RecordedSearch", lambda r: cap)
+    alerts = [doc(1, "gd-dvwa", MARK)]
+    replay.replay_once(conn, settings, rec("t", alerts, [MARK]), Router(conn), None)
+    assert cap.captured
+    monkeypatch.undo()  # real RecordedSearch from here, fed only by the captured queries
+    replay.replay_once(
+        conn, settings, rec("t", alerts, [MARK], cap.captured), Router(conn), None
+    )
+    prompt = conn.execute(
+        "SELECT prompt FROM agent_steps WHERE agent = 'investigate'"
+    ).fetchone()["prompt"]
+    assert "EVIL-CMD-91" in prompt
+
+
+def test_fixture_confirm_refused_raises(conn, settings, no_search, monkeypatch):
+    monkeypatch.setattr(replay.memory, "confirm_case", lambda *a, **k: None)
+    fx = Fixture(recording="fx", confirm="benign", notes="n")
+    with pytest.raises(ValueError, match="fx"):
+        replay.replay_once(
+            conn,
+            settings,
+            rec("t", [], [MARK]),
+            Router(conn),
+            None,
+            [(fx, rec("fx", [doc(9, "gd-dvwa", "FX")], ["FX"]))],
+        )

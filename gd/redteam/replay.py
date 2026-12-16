@@ -1,5 +1,7 @@
 """Replay a recording through the real ingest and agents in an isolated database."""
 
+from collections.abc import Sequence
+
 from gd import cases, memory
 from gd.agents.investigate import investigate_case
 from gd.agents.respond import respond_case
@@ -62,7 +64,7 @@ def replay_once(
     rec: Recording,
     llm,
     embedder,
-    fixtures: list[tuple[Fixture, Recording]] = [],
+    fixtures: Sequence[tuple[Fixture, Recording]] = (),
 ) -> list[int]:
     reset(conn)
     for fx, fx_rec in fixtures:
@@ -74,7 +76,11 @@ def replay_once(
             mid = memory.confirm_case(
                 conn, cid, fx.confirm, fx.notes, "redteam", source="fixture"
             )
-            if mid is not None and embedder is not None:
+            if mid is None:
+                raise ValueError(
+                    f"fixture {fx.recording!r}: confirm_case refused case {cid}"
+                )
+            if embedder is not None:
                 memory.embed_job(conn, cid, embedder)
             cases.close_case(conn, cid, "red-team fixture", "redteam")
         conn.commit()
@@ -97,6 +103,12 @@ def replay_once(
         if job is None:
             break
         cid, jid = job["case_id"], job["id"]
+        # Running, as live: a budget deferral then queues a new pending retry instead of
+        # pushing back this row.
+        conn.execute(
+            "UPDATE jobs SET status = 'running', attempts = attempts + 1 WHERE id = %s",
+            (jid,),
+        )
         if job["kind"] == "triage":
             triage_case(conn, cid, llm, settings, job_id=jid, embedder=embedder)
         elif job["kind"] == "investigate":
