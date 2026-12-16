@@ -68,16 +68,23 @@ sensor type) real runtime and policy alerts to read.
 - 2b: sensors (Falco pod visibility + k8s rules, audit log, policy-reporter receiver, Wazuh rules).
 - 2c: S5 walkthrough script, expected.yaml, scoring, attack console entry, generic attack-run tab.
 
-## Known gap (vs anti-goal)
+## Node isolation (anti-goal: no breakout to the VM)
 
-Verified 2026-12-16: because the k3s node runs as a privileged container, a privileged pod (step 4) sees the
-VM's block devices (`/dev/vda`) and can mount the VM disk — reaching the lab VM itself, not just the node.
-This contradicts the anti-goal "a breakout that lands on the lab VM itself". The intended node-root path
-(nsenter to the node container) works and is the box's goal; the VM reach is an extra, un-intended path.
+Resolved 2026-12-16. The k3s node runs under **sysbox-runc** (user-namespaced), pinned by sha256 and
+installed in `lab/provision/base.sh` (`SYSBOX_VERSION`/`SYSBOX_DEB_SHA256` in versions.env). The node is no
+longer a privileged container: a pod breakout reaches the node's filesystem (and the root flag, the box's
+goal) but not the VM — `/dev/vda` and the VM's other devices are absent inside the node, and container root
+maps to an unprivileged VM uid (`/proc/self/uid_map` starts `0 100000 65536`). Guarded by
+`tests/lab/test_isolation.py::test_box_node_is_sysbox_isolated_from_vm`.
 
-Proper fix: run the node unprivileged under sysbox-runc (user-namespaced, supports nested k3s), pinned by
-sha256, installed in `lab/provision/base.sh`. The sysbox `.deb` install needs the operator's approval
-(auto-mode blocks installing a downloaded package), so it is pending. Documented in `box.md` meanwhile.
+An earlier revision ran the node privileged, where a privileged pod could see `/dev/vda` and mount the VM
+disk — the anti-goal "a breakout that lands on the lab VM itself". Sysbox closes that path while keeping the
+node-root escape (the intended goal) working; all five S5 steps still score detected.
+
+Two incidental changes the sysbox restart surfaced, both in `base.sh`: docker0 is pinned to `172.31.0.1/16`
+(a daemon restart could otherwise grab `172.20.0.0/16` and block the gd-dmz network), and Falco gets a
+`StartLimitIntervalSec=0` drop-in (box-up and the containerd-socket path unit both restart it, tripping the
+default start limit).
 
 ## Left to the builder
 

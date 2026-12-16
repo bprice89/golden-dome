@@ -129,6 +129,14 @@ Unit=gd-falco-k8s.service
 [Install]
 WantedBy=multi-user.target
 UNIT
+# box-up restarts Falco (after the node) and the path unit restarts it (socket appears); two restarts within
+# a second otherwise trip systemd's default start limit and wedge Falco. Restarting Falco is always wanted,
+# so drop the rate limit; the sensors-up health gate still catches a Falco that won't stay up.
+install -d -m 0755 /etc/systemd/system/falco-modern-bpf.service.d
+cat > /etc/systemd/system/falco-modern-bpf.service.d/gd-startlimit.conf <<'UNIT'
+[Unit]
+StartLimitIntervalSec=0
+UNIT
 systemctl daemon-reload
 systemctl enable gd-falco-k8s.path >/dev/null 2>&1
 systemctl start gd-falco-k8s.path

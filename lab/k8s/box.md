@@ -11,8 +11,6 @@ blocks the last step). Golden Dome watches it all, so check mission control afte
 
 Reset (new flags): `make box-reset`. The scripted walkthrough is S5 (spoilers).
 
-**Boundary (known):** the node runs as a privileged container on the lab VM, so a privileged pod (step 4)
-can also reach the VM itself, not only the node — a real, well-known Kubernetes risk. In this lab that means
-a full escape can touch the VM's sensors and flags. Hardening the node with a user-namespaced runtime
-(sysbox) is tracked in the design doc; until then, treat a solved box as VM-level access and rebuild the VM
-if you want a clean slate.
+**Boundary:** the node runs under sysbox-runc (user-namespaced), so a breakout lands on the node, not the
+lab VM: a privileged pod sees the node's filesystem (and the root flag) but none of the VM's devices, and
+container root maps to an unprivileged VM uid. Escaping to the node is the goal; the VM stays out of reach.
