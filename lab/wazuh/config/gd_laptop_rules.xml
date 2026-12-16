@@ -1,9 +1,10 @@
-<!-- S6 laptop: osquery differential results, tailed by the VM agent. Only "added" rows alert; "action" is a
-     Wazuh static field, so it's matched in the raw line. -->
+<!-- S6 laptop: osquery results from gd-laptop's own agent. Only "added" rows alert ("action" is a Wazuh
+     static field, so it's matched in the raw line). 100306 is capped at one per 2 min (a shell's
+     children each report the inherited socket). -->
 <group name="osquery,gd_laptop,">
   <rule id="100300" level="0">
     <decoded_as>json</decoded_as>
-    <location>/var/log/gd-hosts/gd-laptop/osqueryd.results.log</location>
+    <location>/var/log/osquery/osqueryd.results.log</location>
     <field name="name">^gd_laptop_</field>
     <description>gd-laptop osquery result</description>
   </rule>
@@ -44,7 +45,7 @@
 
   <!-- A socket shared with a shell's child (fds are inherited) is reported against the child, so a shell
        parent counts too. ssh is excluded: that's 100305, the pivot. -->
-  <rule id="100306" level="12">
+  <rule id="100306" level="12" ignore="120">
     <if_sid>100300</if_sid>
     <field name="name">^gd_laptop_outbound$</field>
     <field name="columns.parent_name">^bash$|^sh$|^dash$|^zsh$|^nc$|^ncat$|^python$|^python3$|^perl$</field>

@@ -304,3 +304,67 @@ def test_containment_block_survives_laptop_up():
         assert r.returncode == 1, "laptop reached a blocked gd-ssh"
     finally:
         vm(f"sudo iptables -D DOCKER-USER {rule}", check=False)
+
+
+def _manager_agents() -> str:
+    return vm("sudo docker exec gd-wazuh-manager /var/ossec/bin/agent_control -l").stdout
+
+
+def test_laptop_runs_its_own_enrolled_agent():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    assert re.search(r"Name: gd-laptop,.*Active", _manager_agents()), _manager_agents()
+
+
+def test_laptop_reaches_wazuh_only_through_relay_agent_ports():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    relay = _nets("gd-wazuh-relay")["gd-corp"]
+    assert _probe("gd-laptop", relay, 1514).returncode == 0, "relay :1514 unreachable"
+    # No enrollment (1515) or API: the manager enrolls without a password and lets a name be re-taken, so an
+    # attacker on the laptop could re-enroll as gd-lab-vm and cut off its alerts. gd-laptop's key is pre-issued.
+    for port in (1515, 55000):
+        assert _probe("gd-laptop", relay, port).returncode == 1, f"relay forwards :{port}"
+    # The laptop has no path to the Wazuh network itself.
+    for c, port in (("gd-wazuh-manager", 55000), ("gd-wazuh-indexer", 9200)):
+        r = _probe("gd-laptop", _nets(c)["gd-wazuh"], port)
+        assert r.returncode == 1, f"laptop reached {c}:{port}"
+    # Only the laptop's LAN reaches the relay.
+    assert set(_nets("gd-wazuh-relay")) == {"gd-corp", "gd-wazuh"}
+
+
+def test_hop_heals_after_restarts():
+    """Restarting gd-ssh or the laptop drops routes; the VM watcher re-applies them without make laptop-up."""
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    ssh = _nets("gd-ssh")["gd-internal"]
+    for c in ("gd-ssh", "gd-laptop"):
+        docker(f"restart {c}")
+        ok = False
+        for _ in range(30):
+            if _probe("gd-laptop", ssh, 22).returncode == 0:
+                ok = True
+                break
+            vm("sleep 1")
+        assert ok, f"hop not restored after restarting {c}"
+    # The laptop's agent must reconnect after a restart (stale pidfiles once stopped it starting).
+    health = ""
+    for _ in range(40):
+        health = docker("inspect -f '{{.State.Health.Status}}' gd-laptop").stdout.strip()
+        if health == "healthy":
+            break
+        vm("sleep 3")
+    assert health == "healthy", f"gd-laptop {health} after restart (agent not reconnected?)"
+    key = vm("sudo cat /var/lib/gd-laptop/home/alice/.ssh/id_ed25519.pub").stdout.strip()
+    assert key in vm("sudo docker exec gd-ssh cat /home/labuser/.ssh/authorized_keys").stdout
+
+
+def test_laptop_user_cannot_read_agent_key_or_enroll():
+    if not _laptop_up():
+        pytest.skip("S6 laptop not running (make laptop-up)")
+    r = vm("sudo docker exec -u alice gd-laptop cat /var/ossec/etc/client.keys", check=False)
+    assert r.returncode != 0, "alice can read the agent key"
+    r = vm("sudo docker exec -u alice gd-laptop sh -c "
+           "\"echo \\\"OSSEC A:'gd-probe'\\\" | timeout 8 openssl s_client -quiet -connect gd-wazuh-relay:1515\"",
+           check=False)
+    assert "OSSEC K:" not in r.stdout, "laptop enrolled a new agent"

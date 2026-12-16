@@ -28,14 +28,14 @@ def test_lateral_movement_pins_the_laptop_source_ip():
     assert any("Accepted publickey for labuser from 172.21.250.10" in json.dumps(q) for _, q in qs)
 
 
-def test_endpoint_steps_key_on_laptop_rules_and_marker():
-    # Steps 1, 2 and 4 carry the run's marker (payload name, persistence entry, beacon argv); all osquery
-    # items are scoped to the laptop's own log dir.
+def test_endpoint_steps_key_on_laptop_agent_and_marker():
+    # Steps 1, 2 and 4 carry the run's marker (payload name, persistence entry, beacon argv). The laptop's own
+    # enrolled agent reports them, so they're scoped to agent gd-laptop and its osquery log.
     exp = s6.load_expected()
     for i in (0, 1, 3):
         qs = [json.dumps(q) for _, q in s1.step_queries(STEPS, i, exp["steps"][i]["expect_any"],
                                                          subs={"laptop_ip": "x"})]
-        assert any(f'"mk{i}"' in q and "gd-hosts/gd-laptop" in q for q in qs), NAMES[i]
+        assert any(f'"mk{i}"' in q and '"agent.name": "gd-laptop"' in q and "osquery" in q for q in qs), NAMES[i]
 
 
 def test_score_detects_from_a_matching_alert():

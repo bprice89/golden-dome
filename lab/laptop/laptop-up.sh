@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Bring up the S6 laptop box (run on the VM as root). Idempotent; re-run after `make lab-up` recreates gd-ssh.
+# Bring up the S6 laptop box (run on the VM as root). Idempotent. Needs the lab and Wazuh up.
 set -euo pipefail
 STATE=/var/lib/gd-laptop
 H=$STATE/home/alice
-LOG=/var/log/gd-hosts/gd-laptop
-LAPTOP_IP=172.21.250.10
 COMPOSE="docker compose -p gdlaptop --env-file /mnt/lab/versions.env -f /mnt/lab/compose/laptop.yml"
 say() { echo "[laptop] $*"; }
 
 docker inspect -f '{{.State.Running}}' gd-ssh 2>/dev/null | grep -qx true || { echo "gd-ssh not running: make lab-up first" >&2; exit 1; }
+docker network inspect gd-wazuh >/dev/null 2>&1 || { echo "gd-wazuh network missing: make wazuh-up first" >&2; exit 1; }
 
 # Alice's home: an SSH key that also opens gd-ssh, a stand-in browser password store, a Downloads dir.
-install -d -m 0755 "$STATE/home" "$LOG"
-touch "$LOG/osqueryd.results.log"  # pre-create so the Wazuh agent reads it from line 1
+install -d -m 0755 "$STATE/home"
 install -d -m 0750 -o 2000 -g 2000 "$H" "$H/Downloads" "$H/.config" "$H/.config/google-chrome" "$H/.config/google-chrome/Default"
 install -d -m 0700 -o 2000 -g 2000 "$H/.ssh"
 [ -f "$H/.ssh/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C alice@gd-laptop -f "$H/.ssh/id_ed25519"
@@ -26,28 +24,42 @@ chmod 600 "$H/.ssh/id_ed25519" "$LD"
 install -m 0640 /mnt/lab/sensors/auditd/gd-laptop.rules /etc/audit/rules.d/gd-laptop.rules
 augenrules --load >/dev/null
 
-say "laptop container"
-$COMPOSE up -d --build --wait >/dev/null 2>&1 || { $COMPOSE logs --tail 30 >&2; exit 1; }
+# The agent's key is issued here, not by self-enrollment (the relay doesn't forward 1515). Mounted read-only
+# as root:wazuh 0640, so alice can't read it.
+$COMPOSE build -q >/dev/null
+WAZUH_GID=$(docker run --rm --entrypoint getent gdlaptop-laptop group wazuh | cut -d: -f3)
+MA="docker exec gd-wazuh-manager /var/ossec/bin/manage_agents"
+agent_id() { $MA -l | sed -n 's/^ *ID: \([0-9]*\), Name: gd-laptop,.*/\1/p'; }
+ID=$(agent_id)
+[ -n "$ID" ] || { $MA -a any -n gd-laptop >/dev/null; ID=$(agent_id); }
+[ -n "$ID" ] || { echo "could not register gd-laptop on the manager" >&2; exit 1; }
+install -d -m 0750 "$STATE/agent"
+KEYS=$STATE/agent/client.keys
+NEW=$($MA -e "$ID" | tail -1 | base64 -d)
+KEY_CHANGED=0
+[ "$(cat "$KEYS" 2>/dev/null)" = "$NEW" ] || { printf '%s\n' "$NEW" > "$KEYS"; KEY_CHANGED=1; }
+chown "0:$WAZUH_GID" "$KEYS"; chmod 0640 "$KEYS"
 
-# The stolen key's target: authorize alice's key for labuser on gd-ssh (idempotent).
-docker exec -i gd-ssh sh -c 'k=$(cat); d=/home/labuser/.ssh; install -d -m 700 -o labuser -g labuser $d;
-  touch $d/authorized_keys; grep -qxF "$k" $d/authorized_keys || echo "$k" >> $d/authorized_keys;
-  chown labuser:labuser $d/authorized_keys; chmod 600 $d/authorized_keys' < "$H/.ssh/id_ed25519.pub"
+say "laptop + wazuh relay (waits for the laptop's agent to connect)"
+$COMPOSE up -d --wait >/dev/null 2>&1 || { $COMPOSE logs --tail 30 >&2; exit 1; }
+if [ "$KEY_CHANGED" = 1 ]; then docker restart gd-laptop >/dev/null; fi
 
-# The one hop: laptop -> gd-ssh:22 only. Internal networks have no default route, so each side gets a /32
-# route via its bridge gateway; DOCKER-USER runs before Docker's internal-network drops.
-SSH_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "gd-internal").IPAddress}}' gd-ssh)
-pid() { docker inspect -f '{{.State.Pid}}' "$1"; }
-OLD=$(cat "$STATE/ssh_ip" 2>/dev/null || true)  # gd-ssh recreated with a new IP: drop the stale route
-[ -n "$OLD" ] && [ "$OLD" != "$SSH_IP" ] && nsenter -t "$(pid gd-laptop)" -n ip route del "$OLD/32" 2>/dev/null || true
-nsenter -t "$(pid gd-laptop)" -n ip route replace "$SSH_IP/32" via 172.21.0.1
-nsenter -t "$(pid gd-ssh)" -n ip route replace "$LAPTOP_IP/32" via 172.18.0.1
-iptables -N GD-LAPTOP 2>/dev/null || true
-iptables -F GD-LAPTOP
-iptables -A GD-LAPTOP -i gd-corp -o gd-internal -s "$LAPTOP_IP" -d "$SSH_IP" -p tcp --dport 22 -j ACCEPT
-iptables -A GD-LAPTOP -i gd-internal -o gd-corp -s "$SSH_IP" -d "$LAPTOP_IP" -p tcp --sport 22 \
-  -m conntrack --ctstate ESTABLISHED -j ACCEPT
-# Appended, so containment blocks (the executor inserts DROPs at the top) always come first.
-iptables -C DOCKER-USER -j GD-LAPTOP 2>/dev/null || iptables -A DOCKER-USER -j GD-LAPTOP
-echo "$SSH_IP" > "$STATE/ssh_ip"
-say "up: gd-laptop $LAPTOP_IP -> gd-ssh $SSH_IP:22"
+# The pivot path, kept up across restarts by a watcher (see gd-laptop-hop.sh).
+install -m 0755 /mnt/lab/laptop/gd-laptop-hop.sh /usr/local/sbin/gd-laptop-hop
+cat > /etc/systemd/system/gd-laptop-hop.service <<'UNIT'
+[Unit]
+Description=S6 laptop -> gd-ssh:22 hop (re-applied when either container starts)
+After=docker.service
+Requires=docker.service
+[Service]
+ExecStart=/usr/local/sbin/gd-laptop-hop watch
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable gd-laptop-hop.service >/dev/null 2>&1
+/usr/local/sbin/gd-laptop-hop apply
+systemctl restart gd-laptop-hop.service
+say "up"

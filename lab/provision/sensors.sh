@@ -151,7 +151,6 @@ CHANGED=0
 # Lab boxes write their own logs here (bind mounts); create the file first so the agent tails it from the start.
 install -d -m 0755 /var/log/gd-hosts/gd-ssh && touch /var/log/gd-hosts/gd-ssh/auth.log
 install -d -m 0755 /var/log/gd-hosts/gd-k8s && touch /var/log/gd-hosts/gd-k8s/audit.log /var/log/gd-hosts/gd-k8s/policy.json  # S5 box logs (agent tails from line 1)
-install -d -m 0755 /var/log/gd-hosts/gd-laptop && touch /var/log/gd-hosts/gd-laptop/osqueryd.results.log  # S6 laptop
 put "$S/wazuh-agent/ossec.conf" /var/ossec/etc/ossec.conf 0640
 chown root:wazuh /var/ossec/etc/ossec.conf
 systemctl daemon-reload

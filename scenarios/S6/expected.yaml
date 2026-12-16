@@ -1,5 +1,5 @@
 # S6 expected detections; schema and windows as S1 (gd/scenarios/s1.py). Rules 1003xx: gd_laptop_rules.xml.
-# Steps 1, 2, 4 match the run's marker; step 3 is window + rule (fixed paths); step 5 pins the laptop's IP.
+# osquery items come from the laptop's own agent. Steps 1, 2, 4 match the run's marker; step 3 is window + rule (fixed paths); step 5 pins the laptop's IP.
 id: S6
 steps:
   - name: initial_access
@@ -8,7 +8,8 @@ steps:
     explain: "A phishing email delivers an 'invoice' that is really a script. Opening the attachment runs it: the mail client's opener spawns a shell."
     expect_any:
       - index: alerts
-        location_contains: gd-hosts/gd-laptop
+        agent_name: gd-laptop
+        location_contains: osquery
         field_equals: {rule.id: "100301"}
         text_contains: "{marker}"
 
@@ -18,7 +19,8 @@ steps:
     explain: "The payload makes sure it comes back: a crontab line and a desktop autostart entry that re-run it at login and every few minutes."
     expect_any:
       - index: alerts
-        location_contains: gd-hosts/gd-laptop
+        agent_name: gd-laptop
+        location_contains: osquery
         field_equals: {rule.id: "100302"}
         text_contains: "{marker}"
 
@@ -28,7 +30,8 @@ steps:
     explain: "The attacker reads the user's SSH private key and the browser's saved-password store. The key is what opens the next machine."
     expect_any:
       - index: alerts
-        location_contains: gd-hosts/gd-laptop
+        agent_name: gd-laptop
+        location_contains: osquery
         field_equals: {rule.id: "100303"}
       - index: alerts
         field_equals: {rule.id: "100310"}
@@ -39,11 +42,13 @@ steps:
     explain: "A shell on the laptop holds open a connection to the attacker's machine and checks in every few seconds: the beacon."
     expect_any:
       - index: alerts
-        location_contains: gd-hosts/gd-laptop
+        agent_name: gd-laptop
+        location_contains: osquery
         field_equals: {rule.id: "100304"}
         text_contains: "{marker}"
       - index: alerts
-        location_contains: gd-hosts/gd-laptop
+        agent_name: gd-laptop
+        location_contains: osquery
         field_equals: {rule.id: "100306"}
         text_contains: "{marker}"
 

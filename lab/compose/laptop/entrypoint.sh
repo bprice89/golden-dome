@@ -1,9 +1,11 @@
 #!/bin/bash
-# Runs osqueryd (root) and exits if it dies, so failure is visible. The user's processes come from docker exec.
+# Runs osqueryd and the Wazuh agent (root); exits if either dies, so failure is visible.
 set -u
-rm -f /var/osquery/osqueryd.pid
+# Pidfiles survive a container restart; stale ones make wazuh-control skip starting the agent.
+rm -f /var/osquery/osqueryd.pid /var/ossec/var/run/*.pid
 /opt/osquery/bin/osqueryd --flagfile=/etc/osquery/osquery.flags &
 OSQ=$!
-while kill -0 $OSQ 2>/dev/null; do sleep 5; done
-echo "osqueryd exited" >&2
+/var/ossec/bin/wazuh-control start >/dev/null
+while kill -0 $OSQ 2>/dev/null && pgrep -x wazuh-agentd >/dev/null; do sleep 5; done
+echo "osqueryd or wazuh-agentd exited" >&2
 exit 1

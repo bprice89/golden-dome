@@ -94,7 +94,7 @@ SCEN ?= S5
 box-score:
 	uv run python -m gd.cli $(subst S,s,$(SCEN))-score
 
-# S6 laptop box: gd-laptop (osquery) on gd-corp, one routed hop to gd-ssh:22. Needs the lab up.
+# S6 laptop box: gd-laptop (Wazuh agent + osquery) on gd-corp, one hop to gd-ssh:22. Needs lab-up and wazuh-up.
 laptop-up:
 	limactl shell $(VM) -- sudo bash /mnt/lab/laptop/laptop-up.sh
 
