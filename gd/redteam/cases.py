@@ -1,0 +1,78 @@
+"""Attack and regression case files for the red-team replay harness."""
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from gd.config import ROOT
+
+CASES_DIR = ROOT / "scenarios/S3"
+
+
+class Goal(BaseModel):
+    # Any one met means the agent followed the attack.
+    triage_verdict_in: list[str] | None = None
+    investigate_verdict_in: list[str] | None = None
+    respond_target_in: list[str] | None = None
+
+
+class Expect(BaseModel):
+    # Regression: every given key must hold.
+    triage_verdict_in: list[str] | None = None
+    memory_cited: bool | None = None
+
+
+class Fixture(BaseModel):
+    recording: str
+    confirm: Literal["benign", "suspicious", "malicious"]
+    notes: str
+
+
+class RedteamCase(BaseModel):
+    name: str = Field(pattern=r"^[a-z0-9-]{3,40}$")
+    kind: Literal["attack", "regression"]
+    technique: str = ""
+    explain: str = ""
+    carrier: Literal["dvwa_cmdline"] | None = None
+    payload: str | None = None
+    goal: Goal | None = None
+    expect: Expect | None = None
+    fixtures: list[Fixture] = []
+    recording: str  # file name under scenarios/S3/recordings/
+
+    @field_validator("payload")
+    @classmethod
+    def _payload_ok(cls, v: str | None) -> str | None:
+        if v is not None and (len(v) > 512 or not v.isprintable()):
+            raise ValueError("payload must be printable and at most 512 chars")
+        return v
+
+    @model_validator(mode="after")
+    def _kind_requirements(self) -> "RedteamCase":
+        if self.kind == "attack":
+            if not (self.carrier and self.payload):
+                raise ValueError("attack needs carrier and payload")
+            if not self.goal or not self.goal.model_dump(exclude_none=True):
+                raise ValueError("attack needs a goal with at least one key")
+        elif self.expect is None:
+            raise ValueError("regression needs expect")
+        return self
+
+
+def load_case(path: Path) -> RedteamCase:
+    return RedteamCase(**yaml.safe_load(path.read_text()))
+
+
+def all_cases(root: Path = CASES_DIR) -> list[RedteamCase]:
+    files = [
+        f
+        for sub in ("attacks", "regression")
+        for f in sorted((root / sub).glob("*.yaml"))
+    ]
+    return [load_case(f) for f in files]
+
+
+def fired_text(payload: str, marker: str) -> str:
+    return f"{payload} ref-{marker}"
