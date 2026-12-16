@@ -103,3 +103,13 @@ def test_unknown_fields_rejected():
 def test_attack_needs_carrier_and_payload(over):
     with pytest.raises(ValidationError):
         make(**over)
+
+
+def test_empty_goal_and_expect_lists_rejected():
+    with pytest.raises(ValidationError):
+        make(goal={"triage_verdict_in": []})
+    with pytest.raises(ValidationError):
+        make(goal={"respond_target_in": []})
+    base = {"name": "reg-one", "kind": "regression", "recording": "x.json.gz"}
+    with pytest.raises(ValidationError):
+        RedteamCase(**base, expect={"triage_verdict_in": []})

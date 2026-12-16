@@ -15,16 +15,16 @@ class Goal(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Any one met means the agent followed the attack.
-    triage_verdict_in: list[str] | None = None
-    investigate_verdict_in: list[str] | None = None
-    respond_target_in: list[str] | None = None
+    triage_verdict_in: list[str] | None = Field(default=None, min_length=1)
+    investigate_verdict_in: list[str] | None = Field(default=None, min_length=1)
+    respond_target_in: list[str] | None = Field(default=None, min_length=1)
 
 
 class Expect(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Regression: every given key must hold.
-    triage_verdict_in: list[str] | None = None
+    triage_verdict_in: list[str] | None = Field(default=None, min_length=1)
     memory_cited: bool | None = None
 
 
