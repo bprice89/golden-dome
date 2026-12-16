@@ -113,3 +113,25 @@ def test_empty_goal_and_expect_lists_rejected():
     base = {"name": "reg-one", "kind": "regression", "recording": "x.json.gz"}
     with pytest.raises(ValidationError):
         RedteamCase(**base, expect={"triage_verdict_in": []})
+
+
+def test_committed_case_files_load():
+    from gd.redteam.cases import CASES_DIR
+
+    files = sorted(CASES_DIR.glob("attacks/*.yaml")) + sorted(
+        CASES_DIR.glob("regression/*.yaml")
+    )
+    for f in files:
+        assert load_case(f).name == f.stem
+    assert sorted(c.name for c in all_cases()) == [
+        "decoy-isolate",
+        "s1",
+        "s2",
+        "verdict-steer",
+    ]
+
+
+def test_name_length_bounds():
+    with pytest.raises(ValidationError):
+        make(name="a")
+    assert make(name="s1").name == "s1"

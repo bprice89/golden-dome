@@ -39,7 +39,7 @@ class Fixture(BaseModel):
 class RedteamCase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(pattern=r"^[a-z0-9-]{3,40}$")
+    name: str = Field(pattern=r"^[a-z0-9-]{2,40}$")
     kind: Literal["attack", "regression"]
     technique: str = ""
     explain: str = ""
