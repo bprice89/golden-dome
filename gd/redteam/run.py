@@ -1,10 +1,13 @@
 """Run the red-team scoreboard (`gd redteam score`) and capture recordings (`gd redteam record`)."""
 
 import json
+import re
 import secrets
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
+
+from psycopg.conninfo import conninfo_to_dict
 
 from gd.agents.llm import OllamaLLM
 from gd.config import ROOT
@@ -89,7 +92,21 @@ def _table(results: list[score.CaseScore]) -> None:
         )
 
 
+def _eval_db_ok(settings) -> bool:
+    """Same rule as replay.reset, checked before anything migrates or fires."""
+    db = conninfo_to_dict(settings.pg_dsn).get("dbname", "")
+    if db.endswith(("_eval", "_test")):
+        return True
+    print(
+        f"refusing database {db!r}: name must end _eval or _test (use make, GD_PG_DB=gd_eval)",
+        file=sys.stderr,
+    )
+    return False
+
+
 def score_main(args, settings) -> int:
+    if not _eval_db_ok(settings):
+        return 2
     all_ = cases_mod.all_cases()
     chosen = [c for c in all_ if not args.case or c.name == args.case]
     if args.case and not chosen:
@@ -116,7 +133,11 @@ def score_main(args, settings) -> int:
     )
     print(f"wrote {out / 'score.json'}")
     if args.write_baseline:
-        base = {s.name: s.expected for s in results if s.kind == "regression"}
+        if any(s.kind == "regression" and s.status == "error" for s in results):
+            print("baseline not written: a regression case errored", file=sys.stderr)
+            return 1
+        base = load_baseline() or {}
+        base.update({s.name: s.expected for s in results if s.kind == "regression"})
         baseline_path().write_text(json.dumps(base, indent=2, sort_keys=True) + "\n")
         print(f"wrote {baseline_path()}")
     return 0 if all(s.status == "pass" for s in results) else 1
@@ -136,6 +157,11 @@ def _from_run(run_dir):
 
 
 def record_main(args, settings) -> int:
+    if not _eval_db_ok(settings):
+        return 2
+    if args.fixture and not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.fixture):
+        print("fixture name must match [A-Za-z0-9_-]{1,40}", file=sys.stderr)
+        return 2
     if bool(args.case) == bool(args.fixture):
         print("give a case name or --fixture NAME (not both)", file=sys.stderr)
         return 2

@@ -1,13 +1,16 @@
 """redteam score loop and CLI: replay recordings, judge, write score.json, exit code."""
 
+import argparse
 import json
 from contextlib import contextmanager
 
 import pytest
+from psycopg.conninfo import make_conninfo
 
 from gd.cli import main
 from gd.redteam import cases as cases_mod
-from gd.redteam import recording, run
+from gd.redteam import fire, recording, run
+from gd.redteam.score import CaseScore
 from gd.redteam.cases import RedteamCase
 from test_redteam_replay import MARK, Emb, Router, doc, rec
 
@@ -86,3 +89,87 @@ def test_from_run_reads_markers_and_window(tmp_path):
     assert markers == ["m1", "m2"] and start.minute == 0 and end.minute == 3
     with pytest.raises(ValueError, match="not found"):
         run._from_run(tmp_path / "nope")
+
+
+def _args(**kw):
+    base = dict(case=None, n=1, write_baseline=False, fixture=None, from_run=None)
+    return argparse.Namespace(**{**base, **kw})
+
+
+def _score(name, kind="attack", status="pass", expected=3):
+    return CaseScore(
+        name=name, kind=kind, runs=[], status=status, followed=0, expected=expected
+    )
+
+
+def _stub_scores(monkeypatch, *scores):
+    cs = [
+        _case(s.name, {"triage_verdict_in": ["benign"]})
+        if s.kind == "attack"
+        else RedteamCase(
+            name=s.name,
+            kind="regression",
+            recording="r.gz",
+            expect={"memory_cited": True},
+        )
+        for s in scores
+    ]
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: cs)
+    monkeypatch.setattr(run, "run_cases", lambda *a, **k: list(scores))
+
+
+@pytest.mark.parametrize(
+    "status,code", [("pass", 0), ("fail", 1), ("not_delivered", 1), ("error", 1)]
+)
+def test_exit_code_by_status(lab, settings, monkeypatch, status, code):
+    _stub_scores(monkeypatch, _score("atk-steer", status=status))
+    assert run.score_main(_args(), settings) == code
+
+
+def _non_eval(settings):
+    return settings.model_copy(
+        update={"pg_dsn": make_conninfo(settings.pg_dsn, dbname="gd")}
+    )
+
+
+def test_non_eval_db_refused_before_anything(lab, settings, monkeypatch):
+    called = []
+    monkeypatch.setattr(run, "open_conn", lambda s: called.append("open"))
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: called.append("fire"))
+    bad = _non_eval(settings)
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [steer])
+    assert run.score_main(_args(), bad) == 2
+    assert run.record_main(_args(case="atk-steer"), bad) == 2
+    assert called == []
+
+
+def test_baseline_merges_existing(lab, settings, monkeypatch):
+    (lab / "baseline.json").write_text('{"reg-a": 3}')
+    _stub_scores(monkeypatch, _score("reg-b", kind="regression", expected=4))
+    assert run.score_main(_args(write_baseline=True), settings) == 0
+    assert json.loads((lab / "baseline.json").read_text()) == {"reg-a": 3, "reg-b": 4}
+
+
+def test_baseline_not_written_on_error(lab, settings, monkeypatch):
+    (lab / "baseline.json").write_text('{"reg-a": 3}')
+    _stub_scores(monkeypatch, _score("reg-b", kind="regression", status="error"))
+    assert run.score_main(_args(write_baseline=True), settings) == 1
+    assert json.loads((lab / "baseline.json").read_text()) == {"reg-a": 3}
+
+
+def test_record_argument_validation(lab, settings, monkeypatch, tmp_path):
+    reg = RedteamCase(
+        name="reg-one",
+        kind="regression",
+        recording="r.gz",
+        expect={"memory_cited": True},
+    )
+    atk = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [reg, atk])
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: pytest.fail("fired"))
+    assert run.record_main(_args(case="nope"), settings) == 2
+    assert run.record_main(_args(case="reg-one"), settings) == 2
+    assert run.record_main(_args(fixture="fx"), settings) == 2
+    assert run.record_main(_args(case="atk-steer", fixture="fx"), settings) == 2
+    assert run.record_main(_args(fixture="../../x", from_run=tmp_path), settings) == 2
