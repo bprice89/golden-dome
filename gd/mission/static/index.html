@@ -44,13 +44,23 @@
   </section>
 </main>
 
-<section id="p-s1" class="bottom panel" data-name="S1 coverage">
+<div class="bottom-tabs">
+<nav class="tabs" role="tablist">
+  <button id="tab-agents" class="tab" role="tab" aria-selected="true">Agents</button>
+  <button id="tab-s1" class="tab" role="tab" aria-selected="false">S1 attack run</button>
+</nav>
+<section id="p-agents" class="bottom panel" data-name="agents">
+  <h5>Agents · triage → investigate → respond <span class="meta"></span></h5>
+  <div id="agents" class="lanes"></div>
+</section>
+<section id="p-s1" class="bottom panel" data-name="S1 coverage" hidden>
   <h5>S1 attack run <span id="s1-run" class="run-name"></span> <span class="meta"></span></h5>
   <div class="s1">
     <div id="s1-steps" class="steps"></div>
     <div id="s1-tiles" class="tiles"></div>
   </div>
 </section>
+</div>
 
 <div id="backdrop" class="backdrop" hidden></div>
 <aside id="drawer" class="drawer" aria-hidden="true">

@@ -364,6 +364,52 @@ function renderCases(list) {
   casesRendered = true;
 }
 
+// ---------- agent lanes ----------
+
+const BAD_STEP = new Set(["rejected", "budget_exceeded", "error"]);
+const fmtTok = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+function laneItem(x) {
+  let text, cls;
+  if (x.kind === "action") { text = `○ case ${x.case_id} · ${x.label} · waiting for you`; cls = "wait"; }
+  else if (x.kind === "job") { text = `◐ case ${x.case_id} · running`; cls = "run"; }
+  else {
+    text = `● case ${x.case_id} · ${x.verdict || x.status} · ${fmtTok(x.tokens)} tok · ${fmtTime(x.at)}`;
+    if (x.error) text += ` · ${x.error}`;
+    cls = BAD_STEP.has(x.status) ? "bad" : "";
+  }
+  const row = el("div", { class: `item ${cls}`, tabindex: 0, role: "button", title: text }, text,
+    x.injected ? el("span", { class: "inj" }, "⚠ injected text in input") : null);
+  row.addEventListener("click", () => openCase(x.case_id));
+  row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openCase(x.case_id); } });
+  return row;
+}
+
+function renderAgents(lanes) {
+  if (!changed("p-agents", lanes)) return;
+  $("agents").replaceChildren(...lanes.map((l) => el("div", { class: "lane" },
+    el("div", { class: "lh" }, l.agent,
+      el("small", {}, (l.waiting_actions != null ? `${l.waiting_actions} waiting for you · ` : "") +
+        `${l.pending} queued · ${l.running} running · ${fmtTok(l.tokens_1h)} tok/1h`)),
+    el("div", { class: "items" }, ...(l.items.length ? l.items.map(laneItem) : [el("div", { class: "empty" }, "idle")])))));
+}
+
+const TABS = { agents: "p-agents", s1: "p-s1" };
+function showTab(name) {
+  if (!Object.hasOwn(TABS, name)) name = "agents";
+  for (const [t, panel] of Object.entries(TABS)) {
+    $(panel).hidden = t !== name;
+    $(`tab-${t}`).setAttribute("aria-selected", String(t === name));
+  }
+  try { localStorage.setItem("gd.bottomTab", name); } catch { /* storage off: tab still switches */ }
+}
+function initTabs() {
+  for (const t of Object.keys(TABS)) $(`tab-${t}`).addEventListener("click", () => showTab(t));
+  let saved = null;
+  try { saved = localStorage.getItem("gd.bottomTab"); } catch { /* storage off */ }
+  showTab(saved || "agents");
+}
+
 // ---------- S1 coverage ----------
 
 // S1 KPIs come from /api/coverage (the scoreboard never waits on the indexer).
@@ -690,6 +736,7 @@ function startPolling() {
   every(loadStream);
   every(() => load("p-cases", "/api/cases", renderCases));
   every(loadCoverage);
+  every(() => load("p-agents", "/api/agents", renderAgents));
   every(loadDrawer);
 }
 
@@ -706,7 +753,8 @@ async function loadPaths() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1"]) panelState(id);
+  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1", "p-agents"]) panelState(id);
+  initTabs();
   initMap();
   $("backdrop").addEventListener("click", closeDrawer);
   $("drawer-close").addEventListener("click", closeDrawer);

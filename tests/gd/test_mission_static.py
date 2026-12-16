@@ -69,3 +69,27 @@ def test_no_inline_style_attributes(static):
     # CSP default-src 'self' drops style="" attributes; position via element.style instead.
     assert not re.search(r"""["']?style["']?\s*:""", _js(static)) and 'setAttribute("style"' not in _js(static)
     assert not re.search(r"\sstyle=", (static / "index.html").read_text())
+
+
+def test_bottom_tabs_and_agents_panel():
+    html = (STATIC / "index.html").read_text()
+    for id_ in ("tab-agents", "tab-s1", "p-agents", "agents", "p-s1"):
+        assert f'id="{id_}"' in html, id_
+    js = _js()
+    assert '"/api/agents"' in js and "renderAgents" in js and "gd.bottomTab" in js
+
+
+def test_agent_lanes_never_show_frozen_relative_time():
+    # Lanes re-render only on data change, so "12s ago" would freeze; rows use the absolute time.
+    js = _js()
+    body = js[js.index("function laneItem"):js.index("function renderAgents")]
+    assert "ago(" not in body and "fmtTime(x.at)" in body
+
+
+def test_saved_tab_name_checked_as_own_key():
+    # "toString" in TABS is true via the prototype: a bad saved value must fall back, not break page load.
+    assert "Object.hasOwn(TABS, name)" in _js()
+
+
+def test_respond_header_shows_waiting_actions():
+    assert "waiting_actions" in _js() and "queued" in _js()

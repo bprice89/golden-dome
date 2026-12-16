@@ -83,6 +83,48 @@ def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict 
     return c
 
 
+AGENTS = ("triage", "investigate", "respond")
+
+_VERDICT = {"triage": "s.output->>'verdict'", "investigate": "s.output->'note'->>'verdict'",
+            "respond": "CASE WHEN jsonb_typeof(s.output->'action_ids') = 'array' "
+                       "THEN jsonb_array_length(s.output->'action_ids') || ' proposed' END"}
+
+
+def agent_lanes(conn: psycopg.Connection, limit: int = 5) -> list[dict]:
+    """Per agent: queue counts, tokens in the last hour, and up to `limit` items (waiting actions, running jobs,
+    newest steps, in that order)."""
+    lanes = []
+    for agent in AGENTS:
+        q = conn.execute(
+            "SELECT count(*) FILTER (WHERE status = 'pending') AS pending, "
+            "count(*) FILTER (WHERE status = 'running') AS running FROM jobs WHERE kind = %s", (agent,)).fetchone()
+        tok = conn.execute(
+            "SELECT coalesce(sum(input_tokens + output_tokens), 0) AS t FROM agent_steps "
+            "WHERE agent = %s AND created_at > now() - interval '1 hour'", (agent,)).fetchone()["t"]
+        items = []
+        if agent == "respond":
+            items += conn.execute(
+                "SELECT 'action' AS kind, id, case_id, status, kind || ' ' || target AS label, created_at AS at "
+                "FROM actions WHERE status = 'proposed' ORDER BY id LIMIT %s", (limit,)).fetchall()
+        items += conn.execute(
+            "SELECT 'job' AS kind, id, case_id, status, created_at AS at FROM jobs "
+            "WHERE kind = %s AND status = 'running' ORDER BY id LIMIT %s", (agent, limit)).fetchall()
+        items += conn.execute(
+            f"SELECT 'step' AS kind, s.id, s.case_id, s.status, {_VERDICT[agent]} AS verdict, "
+            f"s.input_tokens + s.output_tokens AS tokens, s.created_at AS at, s.output->>'error' AS error, "
+            f"EXISTS (SELECT 1 FROM alerts a WHERE a.id = ANY(s.input_alert_ids) "
+            f"AND cardinality(a.injection_flags) > 0) AS injected "
+            f"FROM agent_steps s WHERE s.agent = %s ORDER BY s.created_at DESC, s.id DESC LIMIT %s",
+            (agent, limit)).fetchall()
+        lane = {"agent": agent, "pending": q["pending"], "running": q["running"], "tokens_1h": int(tok),
+                "items": items[:limit]}
+        if agent == "respond":  # all of them: the rows stop at `limit`
+            lane["waiting_actions"] = conn.execute(
+                "SELECT count(*) AS n FROM actions WHERE status = 'proposed'").fetchone()["n"]
+        lanes.append(lane)
+    return lanes
+
+
 def step_prompt(conn: psycopg.Connection, step_id: int) -> dict | None:
     return conn.execute("SELECT id, prompt FROM agent_steps WHERE id = %s", (step_id,)).fetchone()
 
