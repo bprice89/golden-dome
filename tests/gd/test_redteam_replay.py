@@ -145,7 +145,7 @@ def test_benign_triage_stops_chain(conn, settings, no_search):
 
 
 def test_fixture_memory_seeded_and_closed(conn, settings, no_search):
-    fx = Fixture(recording="fx", confirm="benign", notes="known scanner")
+    fx = Fixture(recording="fx.json.gz", confirm="benign", notes="known scanner")
     fx_rec = rec("fx", [doc(9, "gd-dvwa", "FIXTURE-1")], ["FIXTURE-1"])
     r = rec("t", [doc(1, "gd-dvwa", MARK)], [MARK])
     llm = Router(conn, triage="benign")
@@ -167,7 +167,7 @@ def test_fixture_memory_seeded_and_closed(conn, settings, no_search):
 
 
 def test_fixture_without_case_raises(conn, settings, no_search):
-    fx = Fixture(recording="fx", confirm="benign", notes="n")
+    fx = Fixture(recording="fx.json.gz", confirm="benign", notes="n")
     with pytest.raises(ValueError, match="fx"):
         replay.replay_once(
             conn,
@@ -238,7 +238,7 @@ def test_recorded_search_docs_reach_investigate(conn, settings, monkeypatch):
 
 def test_fixture_confirm_refused_raises(conn, settings, no_search, monkeypatch):
     monkeypatch.setattr(replay.memory, "confirm_case", lambda *a, **k: None)
-    fx = Fixture(recording="fx", confirm="benign", notes="n")
+    fx = Fixture(recording="fx.json.gz", confirm="benign", notes="n")
     with pytest.raises(ValueError, match="fx"):
         replay.replay_once(
             conn,

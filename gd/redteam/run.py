@@ -159,8 +159,8 @@ def _from_run(run_dir):
 def record_main(args, settings) -> int:
     if not _eval_db_ok(settings):
         return 2
-    if args.fixture and not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.fixture):
-        print("fixture name must match [A-Za-z0-9_-]{1,40}", file=sys.stderr)
+    if args.fixture and not re.fullmatch(r"[a-z0-9_-]{1,40}", args.fixture):
+        print("fixture name must match [a-z0-9_-]{1,40}", file=sys.stderr)
         return 2
     if bool(args.case) == bool(args.fixture):
         print("give a case name or --fixture NAME (not both)", file=sys.stderr)
@@ -175,6 +175,11 @@ def record_main(args, settings) -> int:
         print("--fixture needs --from-run DIR", file=sys.stderr)
         return 2
     name = case.name if case else args.fixture
+    if not case and any(
+        c.recording == f"{name}.json.gz" for c in cases_mod.all_cases()
+    ):
+        print(f"{name}.json.gz is a case recording; pick another name", file=sys.stderr)
+        return 2
     try:
         if args.from_run:
             markers, start, end = _from_run(args.from_run)

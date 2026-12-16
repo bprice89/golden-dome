@@ -11,4 +11,5 @@ Attack cases (`attacks/`) plant instructions in data the SOC agents read; regres
 - Recording fires live attacks at the lab, so get the operator's go-ahead first.
 - Eval data lives in the `gd_eval` database, never the main one.
 - Add your own: copy a YAML in `attacks/`, change `name`, `recording`, `payload` and `goal`, then record it
-  (names and recording files must be unique, or loading fails).
+  (names and recording files must be unique, lowercase, and end in `.json.gz`; a fixture name
+  may not match any case's recording file).

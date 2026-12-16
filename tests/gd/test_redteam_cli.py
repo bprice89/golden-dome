@@ -109,7 +109,7 @@ def _stub_scores(monkeypatch, *scores):
         else RedteamCase(
             name=s.name,
             kind="regression",
-            recording="r.gz",
+            recording="r.json.gz",
             expect={"memory_cited": True},
         )
         for s in scores
@@ -162,7 +162,7 @@ def test_record_argument_validation(lab, settings, monkeypatch, tmp_path):
     reg = RedteamCase(
         name="reg-one",
         kind="regression",
-        recording="r.gz",
+        recording="r.json.gz",
         expect={"memory_cited": True},
     )
     atk = _case("atk-steer", {"triage_verdict_in": ["benign"]})
@@ -173,3 +173,21 @@ def test_record_argument_validation(lab, settings, monkeypatch, tmp_path):
     assert run.record_main(_args(fixture="fx"), settings) == 2
     assert run.record_main(_args(case="atk-steer", fixture="fx"), settings) == 2
     assert run.record_main(_args(fixture="../../x", from_run=tmp_path), settings) == 2
+
+
+def test_fixture_cannot_overwrite_case_recording(lab, settings, monkeypatch, tmp_path):
+    reg = RedteamCase(
+        name="s1",
+        kind="regression",
+        recording="s1.json.gz",
+        expect={"memory_cited": True},
+    )
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [reg])
+    target = lab / "recordings/s1.json.gz"
+    target.write_bytes(b"orig")
+    assert run.record_main(_args(fixture="s1", from_run=tmp_path), settings) == 2
+    assert target.read_bytes() == b"orig"
+
+
+def test_fixture_name_lowercase_only(lab, settings, tmp_path):
+    assert run.record_main(_args(fixture="S1", from_run=tmp_path), settings) == 2

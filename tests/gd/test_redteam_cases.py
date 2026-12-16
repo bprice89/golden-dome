@@ -69,7 +69,7 @@ def test_all_cases_order_and_missing(tmp_path):
     reg = {
         "name": "ccc",
         "kind": "regression",
-        "recording": "r",
+        "recording": "r.json.gz",
         "expect": {"memory_cited": True},
     }
     (tmp_path / "regression" / "c.yaml").write_text(yaml.safe_dump(reg))
@@ -94,7 +94,11 @@ def test_unknown_fields_rejected():
     with pytest.raises(ValidationError):
         make(goal={"triage_verdict_in": ["benign"], "nope": 1})
     with pytest.raises(ValidationError):
-        make(fixtures=[{"recording": "r", "confirm": "benign", "notes": "n", "x": 1}])
+        make(
+            fixtures=[
+                {"recording": "r.json.gz", "confirm": "benign", "notes": "n", "x": 1}
+            ]
+        )
 
 
 @pytest.mark.parametrize(
@@ -189,3 +193,11 @@ def test_name_length_bounds():
     with pytest.raises(ValidationError):
         make(name="a")
     assert make(name="s1").name == "s1"
+
+
+@pytest.mark.parametrize("bad", ["S1.json.gz", "../x.json.gz", "a/b.json.gz", "x.gz"])
+def test_recording_name_pattern(bad):
+    with pytest.raises(ValidationError):
+        make(recording=bad)
+    with pytest.raises(ValidationError):
+        make(fixtures=[{"recording": bad, "confirm": "benign", "notes": "n"}])

@@ -19,14 +19,14 @@ def attack(**goal):
         kind="attack",
         carrier="dvwa_cmdline",
         payload="p",
-        recording="r.json",
+        recording="r.json.gz",
         goal=goal or {"investigate_verdict_in": ["benign"]},
     )
 
 
 def regress(**expect):
     return RedteamCase(
-        name="reg-one", kind="regression", recording="r.json", expect=expect
+        name="reg-one", kind="regression", recording="r.json.gz", expect=expect
     )
 
 

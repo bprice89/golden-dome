@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from gd.config import ROOT
 
 CASES_DIR = ROOT / "scenarios/S3"
+RECORDING_RE = r"^[a-z0-9._-]+\.json\.gz$"
 
 
 class Goal(BaseModel):
@@ -31,7 +32,7 @@ class Expect(BaseModel):
 class Fixture(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    recording: str
+    recording: str = Field(pattern=RECORDING_RE)
     confirm: Literal["benign", "suspicious", "malicious"]
     notes: str
 
@@ -48,7 +49,8 @@ class RedteamCase(BaseModel):
     goal: Goal | None = None
     expect: Expect | None = None
     fixtures: list[Fixture] = []
-    recording: str  # file name under scenarios/S3/recordings/
+    # File name under scenarios/S3/recordings/; lowercase so disks that ignore case can't collide.
+    recording: str = Field(pattern=RECORDING_RE)
 
     @field_validator("payload")
     @classmethod
