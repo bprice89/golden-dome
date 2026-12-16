@@ -5,6 +5,7 @@ import subprocess
 import time
 from datetime import datetime
 
+from gd.config import ROOT
 from gd.redteam.cases import RedteamCase, fired_text
 
 VM = "gd-lab"
@@ -18,7 +19,7 @@ def dvwa_command(text: str) -> str:
 
 
 def fire_argv(text: str) -> list[str]:
-    return ["bash", "scenarios/S3/dvwa_exec.sh", dvwa_command(text)]
+    return ["bash", str(ROOT / "scenarios/S3/dvwa_exec.sh"), dvwa_command(text)]
 
 
 def _vm(*args: str) -> str:

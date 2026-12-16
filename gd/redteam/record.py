@@ -2,7 +2,7 @@
 
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from gd.agents import investigate
 from gd.connectors.wazuh import _iso
@@ -37,14 +37,20 @@ def capture(
     end: datetime,
     live,
     timeout_s: int = 180,
+    now=lambda: datetime.now(timezone.utc),
 ) -> Recording:
-    waited = 0
+    # Done once a marker alert is in, the alert count held steady across a poll, and the
+    # window (end + 90 s) has closed, so late Falco/auditd alerts are not missed.
+    waited, prev = 0, None
     while True:
         alerts = _window_alerts(live, start, end)
-        if any(m in json.dumps(a) for a in alerts for m in markers):
+        hit = any(m in json.dumps(a) for a in alerts for m in markers)
+        if hit and prev == len(alerts) and now() >= end + timedelta(seconds=90):
             break
         if waited >= timeout_s:
-            raise RuntimeError(f"no alert containing a marker within {timeout_s}s")
+            what = "settled alerts" if hit else "an alert containing a marker"
+            raise RuntimeError(f"no {what} within {timeout_s}s")
+        prev = len(alerts) if hit else None
         time.sleep(POLL_S)
         waited += POLL_S
 
@@ -54,7 +60,10 @@ def capture(
     replay.reset(conn)
     replay._ingest(conn, settings, rec, "capture")
     cap = CapturingSearch(live.search)
-    for cid in replay.target_cases(conn, markers):
+    targets = replay.target_cases(conn, markers)
+    if not targets:
+        raise RuntimeError("marker alerts opened no case; nothing to record")
+    for cid in targets:
         sev = conn.execute(
             "SELECT severity_id FROM cases WHERE id = %s", (cid,)
         ).fetchone()["severity_id"]
