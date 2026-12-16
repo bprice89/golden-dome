@@ -27,6 +27,9 @@
       <button id="arm" class="btn arm" disabled>ARM</button>
       <button id="fire" class="btn fire" disabled>FIRE</button>
       <button id="stop" class="btn stop" disabled>STOP</button>
+      <label class="hold" title="Pause the attack after step 1 so Golden Dome can propose containment and you can approve it">
+        <input type="checkbox" id="hold"> hold after step 1</label>
+      <button id="resume" class="btn resume" hidden>CONTINUE ATTACK</button>
       <span id="msg" class="msg"></span>
     </div>
     <p class="note">Runs the scenario script from gd-kali against the isolated lab VM only. One run at a time.

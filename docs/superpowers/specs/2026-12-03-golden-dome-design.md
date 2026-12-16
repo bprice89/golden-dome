@@ -185,6 +185,20 @@ executor, which accepts only a fixed action schema.
 - Analysts confirm with `gd confirm` or the case drawer; confirmation needs a verdict and notes.
 - Falco's ATT&CK tags reach Wazuh's `rule.mitre` (rules 100110-100112), so alerts carry techniques.
 
+**M4 decisions (2026-12-15)** (design `2026-12-15-m4-respond-design.md`, plan `docs/superpowers/plans/2026-12-15-m4-respond.md`):
+
+- Respond is one schema-constrained local-LLM call after Investigate reports suspicious/malicious: 0-3 proposals
+  from four kinds (`isolate_container`, `pause_container`, `block_ip`, `kill_process`), each citing evidence it was shown.
+- A code policy gate (`gd/actions/policy.py`) allows only the 8 lab containers by exact name, IPs inside the pinned
+  lab subnets (not gateways), and pids that Falco reported for that container in the case. Everything still needs a
+  human approval (drawer button or `gd action approve`). Nothing auto-runs.
+- The executor (`lab/executor/`, compose project `gdexec`) is the only holder of the docker socket. It accepts
+  HMAC-signed requests (60 s expiry, single-use nonce), re-checks its own allowlist, and runs on the VM's 127.0.0.1:8902.
+  Only `gd/actions/client.py` loads `GD_EXECUTOR_KEY`; it is not a Settings field.
+- Undo state (e.g. disconnected networks) is returned by the executor, stored in `actions.result`, and sent back in the
+  signed undo request. `kill_process` has no undo.
+- S1 can hold after step 1 (`S1_HOLD_AFTER`, attack console checkbox + Continue) so containment lands mid-attack.
+
 ### 7.4 Mission control UI
 
 v0 (M2.5) is specified in `2026-12-04-mission-control-v0-design.md`. Target panels: scoreboard (time to detect, time to contain,

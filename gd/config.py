@@ -21,6 +21,8 @@ class Settings(BaseModel):
     retriage_cooldown_s: int = 60
     case_token_budget: int = Field(30000, gt=0)  # triage tokens per case per budget_window_s
     budget_window_s: int = Field(3600, gt=0)
+    executor_url: str = "http://127.0.0.1:8902"  # VM executor, Lima-forwarded; its key is not a setting
+    executor_timeout_s: float = 60  # executor waits <=5 s for its lock, then <=4 docker calls of ~10 s each
     ollama_num_ctx: int = 16384     # explicit: the runtime default may silently truncate the prompt
     max_prompt_chars: int = 16000   # escape-heavy text measured ~0.78 tokens/char on qwen3:8b
     initial_lookback_s: int = 3600  # first poll on an empty store
@@ -29,6 +31,9 @@ class Settings(BaseModel):
     infra_ips: list[str] = []  # e.g. the Wazuh manager's lab-network addresses
     investigate_delay_s: int = 60         # let archive events settle before gathering evidence
     investigate_cooldown_s: int = 300
+    respond_delay_s: int = 0         # propose containment as soon as Investigate reports
+    respond_cooldown_s: int = 300
+    respond_token_budget: int = Field(30000, gt=0)  # per case per budget_window_s
     investigate_token_budget: int = 60000
     ollama_embed_model: str = "nomic-embed-text:v1.5"
 

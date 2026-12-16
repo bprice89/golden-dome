@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check executor-up executor-down
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -45,6 +45,14 @@ wazuh-reset:
 # Needs Wazuh up (the agent enrolls on 127.0.0.1:1515) and the lab up (bridges).
 sensors-up:
 	limactl shell $(VM) -- sudo bash /mnt/lab/provision/sensors.sh
+
+# Signed executor for approved containment actions (M4). Key comes from .env over stdin.
+executor-up:
+	@test -f .env || { echo ".env missing: copy .env.example and set GD_EXECUTOR_KEY" >&2; exit 1; }
+	limactl shell $(VM) -- sudo bash /mnt/lab/executor/up.sh < .env
+
+executor-down:
+	limactl shell $(VM) -- sudo docker compose -p gdexec -f /mnt/lab/executor/docker-compose.yml down
 
 # Key-only VM user mission control uses to read lab state (see lab/provision/inspect.sh).
 lab-inspect:

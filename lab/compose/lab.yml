@@ -7,14 +7,17 @@ networks:
     name: gd-attacker
     internal: true
     driver_opts: { com.docker.network.bridge.name: gd-attacker }
+    ipam: { config: [{ subnet: 172.19.0.0/16, gateway: 172.19.0.1 }] }  # pinned: policy gate and executor check IPs against these
   dmz:
     name: gd-dmz
     internal: true
     driver_opts: { com.docker.network.bridge.name: gd-dmz }
+    ipam: { config: [{ subnet: 172.20.0.0/16, gateway: 172.20.0.1 }] }  # pinned: policy gate and executor check IPs against these
   internal:
     name: gd-internal
     internal: true
     driver_opts: { com.docker.network.bridge.name: gd-internal }
+    ipam: { config: [{ subnet: 172.18.0.0/16, gateway: 172.18.0.1 }] }  # pinned: policy gate and executor check IPs against these
 
 services:
   kali:

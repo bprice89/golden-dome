@@ -106,3 +106,21 @@ def test_other_locations_name_no_asset(loc):
     f = _hostlog(loc)
     assert f.host is None
     assert not any(t == "asset" for t, _ in subject_entities(f, SETTINGS))
+
+
+def _falco(fields):
+    d = _doc(7)
+    d["data"] = {"output_fields": fields}
+    return wazuh_to_finding("id", d)
+
+
+def test_falco_pids_parsed():
+    # Wazuh nests Falco's dotted keys; accept the flat form too.
+    f = _falco({"container": {"name": "gd-dvwa"}, "proc": {"pid": 4242, "vpid": 17}})
+    assert (f.pid, f.vpid, f.container) == (4242, 17, "gd-dvwa")
+    assert _falco({"proc.pid": 4242, "proc.vpid": 17}).pid == 4242
+
+
+@pytest.mark.parametrize("v,want", [(None, None), ("abc", None), ("4242", 4242), (True, None), (-3, None)])
+def test_pid_missing_or_junk_is_none(v, want):
+    assert _falco({"proc": {"pid": v}} if v is not None else {}).pid == want

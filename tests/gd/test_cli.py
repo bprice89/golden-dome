@@ -101,3 +101,45 @@ def test_s2_check_reports_run(conn, settings, tmp_path, capsys):
     assert cli.main(["s2-check", str(tmp_path)]) == 1  # no benign verdict citing S2 memory yet
     out = capsys.readouterr().out
     assert "case 1 verdict None" in out and "recognized: false" in out
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    calls = []
+
+    def fake(settings, action, op):
+        calls.append((action["id"], op))
+        return True, {"networks": ["gd-dmz"]} if op == "do" else {"reconnected": ["gd-dmz"]}
+    monkeypatch.setattr(cli, "executor_send", fake)
+    return calls
+
+
+def test_cli_propose_then_approve_and_undo(conn, settings, capsys, sent):
+    seed(conn, settings)
+    assert cli.main(["action", "propose", "1", "--kind", "isolate_container", "--target", "gd-dvwa",
+                     "--reason", "shell from web server"]) == 0
+    aid = conn.execute("SELECT id, proposed_by FROM actions").fetchone()
+    assert aid["proposed_by"] == "analyst" and f"action {aid['id']} proposed" in capsys.readouterr().out
+    assert cli.main(["action", "approve", str(aid["id"])]) == 0
+    assert cli.main(["action", "approve", str(aid["id"])]) == 1  # already done
+    assert cli.main(["action", "undo", str(aid["id"])]) == 0
+    assert sent == [(aid["id"], "do"), (aid["id"], "undo")]
+    assert conn.execute("SELECT status FROM actions").fetchone()["status"] == "undone"
+
+
+def test_cli_propose_policy_reject_exit_1(conn, settings, capsys, sent):
+    seed(conn, settings)
+    assert cli.main(["action", "propose", "1", "--kind", "isolate_container", "--target", "gd-wazuh-manager",
+                     "--reason", "x"]) == 1
+    assert "not a lab container" in capsys.readouterr().err
+    assert conn.execute("SELECT status FROM actions").fetchone()["status"] == "rejected_by_policy"
+
+
+def test_cli_reject_and_list(conn, settings, capsys, sent):
+    seed(conn, settings)
+    cli.main(["action", "propose", "1", "--kind", "pause_container", "--target", "gd-dvwa", "--reason", "x"])
+    assert cli.main(["action", "reject", "1", "--note", "false positive"]) == 0
+    capsys.readouterr()
+    assert cli.main(["actions", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "pause_container" in out and "gd-dvwa" in out and "rejected" in out and sent == []

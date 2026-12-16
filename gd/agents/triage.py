@@ -1,6 +1,5 @@
 """Suggest-only triage: one schema-constrained LLM call per case run. Never changes case status."""
 import secrets
-from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -9,6 +8,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, ValidationError
 
 from gd import memory, queue
+from gd.agents import budget
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.untrusted import render_data_block, render_evidence_block
 from gd.config import Settings
@@ -61,23 +61,6 @@ def _prompt(case: dict, alerts: list[dict], total: int, nonce: str, max_chars: i
     return head + "\n".join(b for _, b in kept), [aid for aid, _ in kept]
 
 
-def _over_budget(conn, case_id: int, settings: Settings):
-    """(retry_at, spent) when the case's triage spend in the last budget_window_s reaches the budget, where
-    retry_at is when enough of it ages out; (None, spent) otherwise."""
-    rows = conn.execute(
-        "SELECT created_at, input_tokens + output_tokens AS n FROM agent_steps WHERE case_id = %s "
-        "AND agent = 'triage' AND created_at > now() - make_interval(secs => %s) ORDER BY created_at",
-        (case_id, settings.budget_window_s)).fetchall()
-    spent = left = sum(r["n"] for r in rows)
-    if spent < settings.case_token_budget:
-        return None, spent
-    for r in rows:
-        left -= r["n"]
-        if left < settings.case_token_budget:
-            return r["created_at"] + timedelta(seconds=settings.budget_window_s), spent
-    raise AssertionError("unreachable: dropping every row leaves 0 < budget")
-
-
 def _memory_blocks(conn, case: dict, embedder, nonce: str) -> tuple[str, list[int]]:
     """Confirmed verdicts on similar past cases. Never for high-severity cases, and never a memory
     flagged repeat_benign (a pattern confirmed benign suspiciously often)."""
@@ -107,17 +90,15 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
     if mem_text:
         prompt += "\nConfirmed verdicts on similar past cases:\n" + mem_text
 
-    retry_at, spent = _over_budget(conn, case_id, settings)
+    retry_at, spent = budget.over_budget(conn, case_id, "triage", settings.case_token_budget,
+                                         settings.budget_window_s)
     if retry_at:
         # Try again once enough of this window's spend ages out; the pending job also absorbs
         # re-triage requests from new alerts until then, so one skip row per window.
         _step(conn, case_id, job_id, "budget_exceeded", shown, llm.model,
               {"spent": spent, "retry_at": retry_at.isoformat()})
         audit.append(conn, "triage", "triage.budget_exceeded", {"case_id": case_id, "spent": spent})
-        # One statement: create the retry, or push an already-pending triage job back to it.
-        conn.execute("INSERT INTO jobs (kind, case_id, not_before) VALUES ('triage', %s, %s) "
-                     "ON CONFLICT (kind, case_id) WHERE status = 'pending' "
-                     "DO UPDATE SET not_before = greatest(jobs.not_before, EXCLUDED.not_before)", (case_id, retry_at))
+        budget.defer(conn, "triage", case_id, retry_at)
         return None
 
     res = llm.complete_json(SYSTEM, prompt, TriageNote.model_json_schema())

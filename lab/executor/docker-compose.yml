@@ -1,0 +1,18 @@
+# Golden Dome executor. Own project (gdexec), never part of the lab. Start with `make executor-up`.
+name: gdexec
+services:
+  executor:
+    build:
+      context: .
+      args: { BASE: "${UBUNTU_BASE_IMAGE}" }
+    image: gd-executor:local
+    container_name: gd-executor
+    # Host network so it binds the VM's 127.0.0.1 (Lima forwards it to the Mac); no lab network can reach it.
+    network_mode: host
+    pid: host          # kill_process: read /proc/<pid>/cgroup and signal lab processes
+    cap_add: [NET_ADMIN, KILL]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /opt/gd/executor/key:/run/gd-executor/key:ro
+      - /opt/gd/executor/state:/var/lib/gd-executor  # what each action changed, so Undo survives restarts
+    restart: unless-stopped

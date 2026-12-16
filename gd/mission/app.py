@@ -21,6 +21,8 @@ from starlette.staticfiles import StaticFiles
 
 from gd.cases import close_case
 from gd.memory import VERDICTS, confirm_case
+from gd.actions import client as executor_client
+from gd.actions import store as action_store
 from gd.config import Settings
 from gd.connectors.wazuh import WazuhConnector
 from gd.mission import queries
@@ -72,7 +74,8 @@ class _Headers:
 
 
 def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: WazuhConnector | None = None,
-               runs_dir: Path | None = None) -> Starlette:
+               runs_dir: Path | None = None, send=None) -> Starlette:
+    send = send or executor_client.send  # tests inject a fake executor
     def db():
         return psycopg.connect(settings.mission_dsn, row_factory=dict_row, autocommit=True,
                                application_name="gd-mission", connect_timeout=3)
@@ -169,7 +172,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
     def nodes(request):
         ps = lab.ps()
         with db() as c:
-            hot, nc = queries.node_alerts(c), queries.node_cases(c)
+            hot, nc, contained = queries.node_alerts(c), queries.node_cases(c), action_store.contained(c)
 
         def defense(n):
             # none -> detected (open case, no verdict or "unknown") -> judged (malicious/suspicious: the gold
@@ -181,6 +184,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
                 return "cleared"
             return "detected" if n in nc else "none"
         return _json([{"name": n, "zone": z, "state": ps.get(n, {}).get("state", "unknown"),
+                       "contained": contained.get(n),
                        "status": ps.get(n, {}).get("status", ""), "alerts_15m": hot.get(n, 0),
                        "defense": defense(n), "case_id": nc.get(n, {}).get("case_id"),
                        "verdict": nc.get(n, {}).get("verdict")}
@@ -268,7 +272,53 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             return _json({"error": "Conflict", "detail": "case is not open, or already confirmed"}, 409)
         return _json({"memory_id": mid})
 
+    async def approve(request: Request) -> Response:
+        body = await _guarded_body(request)
+        if isinstance(body, Response):
+            return body
+        aid = request.path_params["action_id"]
+        try:
+            row = await run_in_threadpool(_write, action_store.approve, aid)  # committed before the executor call
+            if row is None:
+                return _json({"error": "Conflict", "detail": "not awaiting approval, or its case is closed"}, 409)
+            ok, result = await run_in_threadpool(send, settings, row, "do")
+            await run_in_threadpool(_write, action_store.record, aid, ok, result)
+        except Exception as e:
+            return _error(e)
+        return _json({"status": "executed" if ok else "failed", "result": result})
+
+    async def reject(request: Request) -> Response:
+        body = await _guarded_body(request)
+        if isinstance(body, Response):
+            return body
+        note = body.get("note")
+        if not _text(note):
+            return _json({"error": "Bad request", "detail": f"a note (1-{MAX_REASON} chars) is required"}, 400)
+        try:
+            done = await run_in_threadpool(_write, action_store.reject, request.path_params["action_id"], note)
+        except Exception as e:
+            return _error(e)
+        return _json({"status": "rejected"}) if done else _json({"error": "Conflict", "detail": "not proposed"}, 409)
+
+    async def undo(request: Request) -> Response:
+        body = await _guarded_body(request)
+        if isinstance(body, Response):
+            return body
+        aid = request.path_params["action_id"]
+        try:
+            row = await run_in_threadpool(_write, action_store.begin_undo, aid)
+            if row is None:
+                return _json({"error": "Conflict", "detail": "not executed, or cannot be undone"}, 409)
+            ok, result = await run_in_threadpool(send, settings, row, "undo")
+            await run_in_threadpool(_write, action_store.record_undo, aid, ok, result)
+        except Exception as e:
+            return _error(e)
+        return _json({"status": "undone" if ok else row["status"], "result": result})
+
     routes = [scoreboard, coverage, nodes, stream, cases, case, step_prompt, paths,
+              Route("/api/action/{action_id:int}/approve", approve, methods=["POST"]),
+              Route("/api/action/{action_id:int}/reject", reject, methods=["POST"]),
+              Route("/api/action/{action_id:int}/undo", undo, methods=["POST"]),
               Route("/api/case/{case_id:int}/close", close, methods=["POST"]),
               Route("/api/case/{case_id:int}/confirm", confirm, methods=["POST"]),
               Mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))]

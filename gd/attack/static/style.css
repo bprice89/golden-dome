@@ -68,3 +68,7 @@ h5 { margin: 0 0 10px; font-size: 11px; letter-spacing: .12em; text-transform: u
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+.steps li.held { color: #fff; border-color: #38bdf8; background: rgba(56, 189, 248, .08); }
+.steps li.held .n { border-color: #38bdf8; color: #38bdf8; }
+.hold { font: 11px var(--mono); color: var(--dim); display: flex; gap: 6px; align-items: center; }
+.btn.resume { border-color: #38bdf8; color: #38bdf8; }

@@ -71,3 +71,10 @@ Golden Dome's cases show the technique.
   non-server PID 1 (tini, catalina.sh) loses the web-server ancestry.
 - Falco misses events for ~15 s after it restarts.
 - Nothing blocks attacks yet (M4).
+
+## After detection: respond (M4)
+
+When Investigate calls a case suspicious or malicious, the Respond agent proposes up to three containment actions
+(isolate, pause, block an IP, kill a process). A code policy gate drops anything outside the lab. Each surviving
+proposal waits in the case drawer for **Approve** or **Reject**; approval sends a signed request to the executor in
+the VM, which makes the change. **Undo** restores it (except kill). Every step is in the audit log.
