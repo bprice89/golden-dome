@@ -446,3 +446,64 @@ def test_isolated_laptop_keeps_reporting_and_reaches_only_the_relay():
     finally:
         a["result"] = res
         assert client.send(s, a, "undo")[0]
+
+
+LAB_COMPOSE_UP = ("sudo docker compose -p gdlab --env-file /mnt/lab/versions.env "
+                  "-f /mnt/lab/compose/lab.yml up -d --wait")  # lab boxes have no restart policy
+GATEWAYS = {"gd-attacker": "172.19.0.1", "gd-dmz": "172.20.0.1", "gd-internal": "172.18.0.1", "gd-corp": "172.21.0.1"}
+
+
+def _guard_drops(ipt: str = "iptables") -> int:
+    """Packets GD-INPUT has dropped so far: proves a probe was blocked by the guard, not just refused."""
+    out = vm(f"sudo {ipt} -L GD-INPUT -v -x -n").stdout
+    return sum(int(line.split()[0]) for line in out.splitlines() if " DROP " in f" {line} ")
+
+
+def _blocked_to_vm(c: str, net: str) -> None:
+    pid = _pid(c)
+    before = _guard_drops()
+    r = vm(f"sudo nsenter -t {pid} -n nc -z -w 3 {GATEWAYS[net]} 22", check=False)
+    assert r.returncode == 1 and _guard_drops() > before, f"{c} reached (or was refused by) VM sshd over IPv4"
+    lladdr = vm(f"ip -6 -o addr show dev {net} scope link").stdout.split()[3].split("/")[0]
+    prefix = GATEWAYS[net].rsplit(".", 2)[0]
+    ifc = vm(f"sudo nsenter -t {pid} -n ip -o -4 addr").stdout
+    dev = next(line.split()[1] for line in ifc.splitlines() if f" {prefix}." in line)
+    if not vm(f"sudo nsenter -t {pid} -n ip -6 -o addr show dev {dev}").stdout.strip():
+        return  # Docker gives the box no IPv6 on this net: no IPv6 path to the VM exists
+    before6 = _guard_drops("ip6tables")
+    r = vm(f"sudo nsenter -t {pid} -n nc -6 -z -w 3 {lladdr}%{dev} 22", check=False)
+    assert r.returncode == 1 and _guard_drops("ip6tables") > before6, f"{c} reached VM sshd over IPv6 link-local"
+
+
+@pytest.mark.parametrize("c,net", [("gd-kali", "gd-attacker"), ("gd-juice", "gd-dmz"), ("gd-redis", "gd-internal")])
+def test_lab_containers_cannot_reach_the_vm(c, net):
+    """The VM runs the lab; no box (least of all kali) may open a connection to it, over IPv4 or IPv6."""
+    _blocked_to_vm(c, net)
+    # Control: the VM can still open connections into the box (replies come back through INPUT).
+    assert vm(f"ping -c1 -W2 {_nets(c)[net]}", check=False).returncode == 0
+
+
+def test_laptop_and_k8s_node_cannot_reach_the_vm():
+    if _laptop_up():
+        _blocked_to_vm("gd-laptop", "gd-corp")
+    if _box_up():
+        _blocked_to_vm("gd-k8s", "gd-dmz")  # the S5 breakout lands on this node
+
+
+def test_input_guard_enabled_first_and_survives_docker_restart():
+    assert vm("systemctl is-enabled gd-input-guard").stdout.strip() == "enabled"
+    # docker.service requires the guard, so containers never start without it.
+    assert "gd-input-guard.service" in vm("systemctl show docker -p Requires --value").stdout
+    vm("sudo systemctl restart docker")
+    for ipt in ("iptables", "ip6tables"):
+        first = vm(f"sudo {ipt} -S INPUT").stdout.splitlines()[1]
+        assert first == "-A INPUT -j GD-INPUT", f"{ipt}: {first}"
+    vm(LAB_COMPOSE_UP)
+    _blocked_to_vm("gd-kali", "gd-attacker")
+
+
+def test_reprovision_reapplies_guard_without_restarting_docker():
+    since = vm("systemctl show docker -p ActiveEnterTimestampMonotonic --value").stdout.strip()
+    vm("sudo bash /mnt/lab/provision/base.sh >/dev/null 2>&1")
+    assert vm("systemctl show docker -p ActiveEnterTimestampMonotonic --value").stdout.strip() == since
+    assert vm("sudo iptables -S INPUT").stdout.splitlines()[1] == "-A INPUT -j GD-INPUT"

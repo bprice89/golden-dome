@@ -78,6 +78,29 @@ fi
 
 systemctl enable --now docker auditd
 
+# Lab containers can't reach the VM itself (lab/provision/gd-input-guard.sh). A unit, so it holds every boot.
+install -m 0755 /mnt/lab/provision/gd-input-guard.sh /usr/local/sbin/gd-input-guard
+cat > /etc/systemd/system/gd-input-guard.service <<'UNIT'
+[Unit]
+Description=Block lab containers from opening connections to the VM
+Before=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/gd-input-guard
+[Install]
+WantedBy=multi-user.target
+UNIT
+# Docker requires the guard: if it fails, no containers start unguarded.
+install -d /etc/systemd/system/docker.service.d
+printf '[Unit]\nRequires=gd-input-guard.service\nAfter=gd-input-guard.service\n' \
+  > /etc/systemd/system/docker.service.d/gd-input-guard.conf
+systemctl daemon-reload
+systemctl enable gd-input-guard.service >/dev/null 2>&1
+# Start once; on re-provision re-apply in place (a unit restart would also restart docker via Requires=).
+if systemctl is-active --quiet gd-input-guard.service; then /usr/local/sbin/gd-input-guard
+else systemctl start gd-input-guard.service; fi
+
 # Wazuh indexer (OpenSearch) needs vm.max_map_count >= 262144. Raise only; never lower.
 if [ "$(sysctl -n vm.max_map_count)" -lt 262144 ]; then
   echo 'vm.max_map_count=262144' > /etc/sysctl.d/99-gd-wazuh.conf
