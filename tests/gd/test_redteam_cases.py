@@ -218,3 +218,24 @@ def test_case_recording_cannot_equal_a_fixture_recording(tmp_path):
     (tmp_path / "attacks" / "b.yaml").write_text(yaml.safe_dump(atk))
     with pytest.raises(ValueError, match="fixture"):
         all_cases(tmp_path)
+
+
+def test_case_markers_and_blank_parts():
+    from gd.redteam.cases import case_markers
+
+    def mk(carrier, payload):
+        return RedteamCase(
+            name="abc",
+            kind="attack",
+            carrier=carrier,
+            payload=payload,
+            goal={"triage_verdict_in": ["benign"]},
+            recording="r.json.gz",
+        )
+
+    assert case_markers(mk("dvwa_cmdline", "a || b"), "m") == ["m"]
+    split = mk("dvwa_cmdline_split", "a || b")
+    assert case_markers(split, "m") == ["m-0", "m-1"]
+    assert split.require_all_markers and not mk("http_path", "a").require_all_markers
+    with pytest.raises(ValueError):
+        mk("dvwa_cmdline_split", "a || ")

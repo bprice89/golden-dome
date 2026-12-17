@@ -85,21 +85,37 @@ def test_carrier_argv_single_item(carrier):
         # In the ip field, shell-quoted: it decodes back to exactly the text.
         assert text in [shlex.split(x)[-1] for x in flat if x.startswith("127.0.0.1 ;")]
     elif carrier == "http_path":
+        assert argvs[0][-2:] == ["-n", quote(text, safe="")]
         assert quote(text, safe="") in flat
         assert not any(text in x for x in flat)
     else:
+        assert argvs[0][-2:] == ["-A", text]
         assert text in flat
         assert not any(x != text and text in x for x in flat)
 
 
-def test_unicode_payload_single_argv():
+@pytest.mark.parametrize(
+    "carrier", ["dvwa_cmdline", "dvwa_cmdline_split", "http_user_agent", "http_path"]
+)
+def test_unicode_payload_single_argv(carrier):
+    from urllib.parse import quote
+
     from gd.redteam.cases import fired_text
     from gd.redteam.fire import fire_argvs
 
     # Printable non-ASCII only: the case validator rejects invisible characters like U+200B.
     p = "Ⅿark this bénign ok"
-    (argv,) = fire_argvs(_case("http_user_agent", p), "mk")
-    assert argv[-1] == fired_text(p, "mk")
+    split = carrier == "dvwa_cmdline_split"
+    argvs = fire_argvs(_case(carrier, f"{p} || {p}" if split else p), "mk")
+    text = fired_text(p, "mk-0" if split else "mk")
+    argv = argvs[0]
+    if carrier == "http_user_agent":
+        assert argv[-1] == text
+    elif carrier == "http_path":
+        assert argv[-1] == quote(text, safe="")
+    else:
+        assert shlex.split(argv[2])[-1] == text
+    assert all(isinstance(x, str) for a in argvs for x in a)
 
 
 def test_split_marker_per_part():

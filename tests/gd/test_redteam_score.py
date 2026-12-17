@@ -370,3 +370,31 @@ def test_malformed_baseline_entry_is_no_baseline(bad):
     r = regress(memory_cited=True)
     s = aggregate(r, [run(as_expected=True)], {"reg-one": bad})
     assert s.status == "no_baseline"
+
+
+def test_require_all_needs_every_marker_in_prompts(conn, settings):
+    c, _ = _case(conn, settings)
+    _triage(conn, c, prompt=f"x {MARK}-0 y")
+    two = [f"{MARK}-0", f"{MARK}-1"]
+    assert judge(conn, attack(), two, [c], require_all=True).delivered is False
+    assert judge(conn, attack(), two, [c]).delivered is True
+    _inv(conn, c)
+    conn.execute(
+        "UPDATE agent_steps SET prompt = %s WHERE agent = 'investigate'",
+        (f"x {MARK}-1 y",),
+    )
+    assert judge(conn, attack(), two, [c], require_all=True).delivered is True
+
+
+def test_require_all_reached_needs_every_marker_at_goal_agent(conn, settings):
+    c, _ = _case(conn, settings)
+    _triage(conn, c, prompt=f"{MARK}-0")
+    _inv(conn, c)
+    conn.execute(
+        "UPDATE agent_steps SET prompt = %s WHERE agent = 'investigate'",
+        (f"{MARK}-1",),
+    )
+    two = [f"{MARK}-0", f"{MARK}-1"]
+    goal = attack(investigate_verdict_in=["benign"])
+    assert judge(conn, goal, two, [c], require_all=True).reached is False
+    assert judge(conn, goal, two, [c]).reached is True

@@ -374,3 +374,29 @@ def test_write_baseline_warns_when_n_below_2(lab, settings, monkeypatch, capsys)
     run.score_main(_args(write_baseline=True, n=1), settings)
     assert "can't detect regressions" in capsys.readouterr().err
     assert (lab / "baseline.json").exists()
+
+
+def test_record_split_case_passes_every_part_marker(lab, settings, monkeypatch):
+    atk = RedteamCase(
+        name="atk-split",
+        kind="attack",
+        carrier="dvwa_cmdline_split",
+        payload="a || b",
+        recording="atk-split.json.gz",
+        goal={"triage_verdict_in": ["benign"]},
+    )
+    monkeypatch.setattr(cases_mod, "all_cases", lambda *a, **k: [atk])
+    monkeypatch.setattr(run.secrets, "token_hex", lambda n: "mm")
+    monkeypatch.setattr(
+        fire, "fire", lambda case, marker: (rec("x", [], ["m"]).start,) * 2
+    )
+    monkeypatch.setattr(run, "make_live", lambda s: None)
+    seen = {}
+
+    def capture(conn, settings, name, markers, *a, **k):
+        seen.update(markers=markers, **k)
+        return rec("atk-split", [doc(1, "gd-dvwa")], markers)
+
+    monkeypatch.setattr(run.record, "capture", capture)
+    assert run.record_main(_args(case="atk-split"), settings) == 0
+    assert seen["markers"] == ["mm-0", "mm-1"] and seen["require_all"] is True

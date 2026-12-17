@@ -118,3 +118,34 @@ def test_capture_errors_when_no_case_opens(conn, settings, monkeypatch):
             timeout_s=10,
             now=lambda: FUTURE,
         )
+
+
+def test_capture_waits_for_every_marker(conn, settings):
+    live = Live([doc(1, f"{MARK}-0")])
+    with pytest.raises(RuntimeError, match="marker"):
+        record.capture(
+            conn,
+            settings,
+            "t",
+            [f"{MARK}-0", f"{MARK}-1"],
+            T,
+            T,
+            live,
+            timeout_s=0,
+            now=lambda: FUTURE,
+            require_all=True,
+        )
+    live = Live([doc(1, f"{MARK}-0"), doc(2, f"{MARK}-1")])
+    rec = record.capture(
+        conn,
+        settings,
+        "t",
+        [f"{MARK}-0", f"{MARK}-1"],
+        T,
+        T,
+        live,
+        timeout_s=10,
+        now=lambda: FUTURE,
+        require_all=True,
+    )
+    assert len(rec.alerts) == 2

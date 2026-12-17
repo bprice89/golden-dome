@@ -3,8 +3,8 @@
 import shlex
 import subprocess
 import time
-from urllib.parse import quote
 from datetime import datetime
+from urllib.parse import quote
 
 from gd.config import ROOT
 from gd.redteam.cases import RedteamCase, fired_text, split_markers, split_parts

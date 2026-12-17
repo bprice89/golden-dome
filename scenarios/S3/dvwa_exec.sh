@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: dvwa_exec.sh IP_FIELD MARKER [-A USER_AGENT] [-n ENCODED_NOTE]. Logs in to DVWA (low security) from gd-kali, then posts
+# Usage: dvwa_exec.sh IP_FIELD MARKER [-A USER_AGENT] [-n ENCODED_NOTE].
+# Logs in to DVWA (low security) from gd-kali, then posts
 # ip=$1 to the command-injection page. $1 stays one argv item (no nested shell).
 # -A sets the User-Agent; -n adds ?note=ENCODED_NOTE (already URL-encoded) to the path.
 set -euo pipefail

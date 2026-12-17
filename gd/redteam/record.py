@@ -38,13 +38,16 @@ def capture(
     live,
     timeout_s: int = 180,
     now=lambda: datetime.now(timezone.utc),
+    require_all: bool = False,
 ) -> Recording:
     # Done once a marker alert is in, the alert count held steady across a poll, and the
     # window (end + 90 s) has closed, so late Falco/auditd alerts are not missed.
     waited, prev = 0, None
     while True:
         alerts = _window_alerts(live, start, end)
-        hit = any(m in json.dumps(a) for a in alerts for m in markers)
+        quant = all if require_all else any
+        blob = [json.dumps(a) for a in alerts]
+        hit = bool(markers) and quant(any(m in b for b in blob) for m in markers)
         if hit and prev == len(alerts) and now() >= end + timedelta(seconds=90):
             break
         if waited >= timeout_s:

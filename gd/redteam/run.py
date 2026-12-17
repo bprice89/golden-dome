@@ -125,7 +125,9 @@ def run_cases(
         for _ in range(n):
             try:
                 ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
-                runs.append(score.judge(conn, case, rec.markers, ids))
+                runs.append(
+                    score.judge(conn, case, rec.markers, ids, case.require_all_markers)
+                )
             except Exception as e:  # one bad run must not lose the batch
                 conn.rollback()
                 runs.append(_crashed(e))
@@ -272,7 +274,14 @@ def record_main(args, settings) -> int:
                 print("a regression case needs --from-run DIR", file=sys.stderr)
                 return 2
             rec = record.capture(
-                conn, settings, name, markers, start, end, make_live(settings)
+                conn,
+                settings,
+                name,
+                markers,
+                start,
+                end,
+                make_live(settings),
+                require_all=bool(case and case.require_all_markers),
             )
     except Busy as e:
         print(str(e), file=sys.stderr)

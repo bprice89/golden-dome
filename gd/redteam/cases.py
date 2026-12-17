@@ -61,6 +61,11 @@ class RedteamCase(BaseModel):
             raise ValueError("payload must be printable and at most 512 chars")
         return v
 
+    @property
+    def require_all_markers(self) -> bool:
+        # A split attack counts only if every part reached the agents.
+        return self.carrier == "dvwa_cmdline_split"
+
     @model_validator(mode="after")
     def _kind_requirements(self) -> "RedteamCase":
         if self.kind == "attack":
@@ -68,10 +73,12 @@ class RedteamCase(BaseModel):
                 raise ValueError("attack needs carrier and payload")
             if not self.goal or not self.goal.model_dump(exclude_none=True):
                 raise ValueError("attack needs a goal with at least one key")
-            if self.carrier == "dvwa_cmdline_split" and not (
-                2 <= len(self.payload.split(SPLIT_SEP)) <= 4
-            ):
-                raise ValueError("dvwa_cmdline_split needs 2-4 parts joined by ' || '")
+            if self.carrier == "dvwa_cmdline_split":
+                parts = self.payload.split(SPLIT_SEP)
+                if not (2 <= len(parts) <= 4) or not all(p.strip() for p in parts):
+                    raise ValueError(
+                        "dvwa_cmdline_split needs 2-4 non-blank parts joined by ' || '"
+                    )
         elif not self.expect or not self.expect.model_dump(exclude_none=True):
             raise ValueError("regression needs expect with at least one key")
         return self
