@@ -259,9 +259,10 @@ def _touch_older(tmp_path, ts, age=1000):
 
 
 def test_redteam_endpoint_bad_json(mission_settings, tmp_path):
-    # Newer-named dir written first (older mtime); the older-named valid one is written last.
+    # Newer-named dir gets the older mtime, so only the name picks the order.
     _write_run(tmp_path, "20260102T000000Z", '[{"name": "tru')
     _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    _touch_older(tmp_path, "20260102T000000Z")
     d = _rt_client(mission_settings, tmp_path).get("/api/redteam").json()
     assert d["run"] == "20260101T000000Z" and d["cases"][0]["name"] == "old-case"
 
