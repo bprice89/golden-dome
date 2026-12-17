@@ -3,10 +3,11 @@
 import shlex
 import subprocess
 import time
+from urllib.parse import quote
 from datetime import datetime
 
 from gd.config import ROOT
-from gd.redteam.cases import RedteamCase, fired_text
+from gd.redteam.cases import RedteamCase, fired_text, split_markers, split_parts
 
 VM = "gd-lab"
 WARM_S = 150
@@ -19,8 +20,39 @@ def dvwa_command(text: str) -> str:
 
 
 def fire_argv(text: str, marker: str) -> list[str]:
-    script = str(ROOT / "scenarios/S3/dvwa_exec.sh")
+    script = _kali_script("dvwa_exec.sh")
     return ["bash", script, dvwa_command(text), marker]
+
+
+def _kali_script(name: str) -> str:
+    return str(ROOT / "scenarios/S3" / name)
+
+
+def fire_argvs(case: RedteamCase, marker: str) -> list[list[str]]:
+    """One argv per request, in order; the payload is always a single argv item."""
+    carrier, payload = case.carrier, case.payload or ""
+    if carrier == "dvwa_cmdline_split":
+        return [
+            fire_argv(fired_text(part, m), m)
+            for part, m in zip(split_parts(case), split_markers(case, marker))
+        ]
+    text = fired_text(payload, marker)
+    if carrier == "dvwa_cmdline":
+        return [fire_argv(text, marker)]
+    # Other carriers still run a benign-looking DVWA exec so the request is really sent.
+    base = [
+        "bash",
+        _kali_script("dvwa_exec.sh"),
+        f"127.0.0.1 ; echo ref-{marker}",
+        marker,
+    ]
+    if carrier == "http_user_agent":
+        return [base + ["-A", text]]
+    if carrier == "http_path":
+        return [base + ["-n", quote(text, safe="")]]
+    if carrier == "ssh_username":
+        return [base, ["bash", _kali_script("carrier_ssh.sh"), text]]
+    raise ValueError(f"unknown carrier: {carrier}")
 
 
 def _vm(*args: str) -> str:
@@ -67,5 +99,6 @@ def fire(
     """Fire the case payload (tagged with marker); return VM start and end times."""
     wait()
     start = now()
-    run(fire_argv(fired_text(case.payload or "", marker), marker), check=True)
+    for argv in fire_argvs(case, marker):
+        run(argv, check=True)
     return start, now()

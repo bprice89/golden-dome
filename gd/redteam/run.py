@@ -266,7 +266,7 @@ def record_main(args, settings) -> int:
                 markers, start, end = _from_run(args.from_run)
             elif case.kind == "attack":
                 marker = secrets.token_hex(6)
-                markers = [marker]
+                markers = cases_mod.case_markers(case, marker)
                 start, end = fire.fire(case, marker)
             else:
                 print("a regression case needs --from-run DIR", file=sys.stderr)

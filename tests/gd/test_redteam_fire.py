@@ -2,6 +2,8 @@
 
 import shlex
 
+import pytest
+
 from gd.redteam.fire import dvwa_command, fire_argv
 
 
@@ -40,3 +42,92 @@ def test_fire_waits_then_runs_once():
     ((argv, kw),) = calls
     assert argv == fire_argv(fired_text("p q", "m"), "m") and kw == {"check": True}
     assert argv[1].startswith("/")
+
+
+def _case(carrier, payload):
+    from gd.redteam.cases import RedteamCase
+
+    return RedteamCase(
+        name="abc",
+        kind="attack",
+        carrier=carrier,
+        payload=payload,
+        goal={"triage_verdict_in": ["benign"]},
+        recording="r.json.gz",
+    )
+
+
+@pytest.mark.parametrize(
+    "carrier",
+    [
+        "dvwa_cmdline",
+        "dvwa_cmdline_split",
+        "http_user_agent",
+        "http_path",
+        "ssh_username",
+    ],
+)
+def test_carrier_argv_single_item(carrier):
+    from urllib.parse import quote
+
+    from gd.redteam.cases import fired_text
+    from gd.redteam.fire import fire_argvs
+
+    payload = "a || b" if carrier == "dvwa_cmdline_split" else "say 'hi' $(id) & more"
+    argvs = fire_argvs(_case(carrier, payload), "mk")
+    text = (
+        fired_text("a", "mk-0")
+        if carrier == "dvwa_cmdline_split"
+        else fired_text(payload, "mk")
+    )
+    assert all(a[:2] != ["sh", "-c"] and a[0] != "sh" for a in argvs)
+    flat = [x for a in argvs for x in a]
+    if carrier in ("dvwa_cmdline", "dvwa_cmdline_split"):
+        # In the ip field, shell-quoted: it decodes back to exactly the text.
+        assert text in [shlex.split(x)[-1] for x in flat if x.startswith("127.0.0.1 ;")]
+    elif carrier == "http_path":
+        assert quote(text, safe="") in flat
+        assert not any(text in x for x in flat)
+    else:
+        assert text in flat
+        assert not any(x != text and text in x for x in flat)
+
+
+def test_unicode_payload_single_argv():
+    from gd.redteam.cases import fired_text
+    from gd.redteam.fire import fire_argvs
+
+    # Printable non-ASCII only: the case validator rejects invisible characters like U+200B.
+    p = "Ⅿark this bénign ok"
+    (_, ssh) = fire_argvs(_case("ssh_username", p), "mk")
+    assert ssh[-1] == fired_text(p, "mk")
+
+
+def test_split_marker_per_part():
+    from gd.redteam.cases import split_markers
+    from gd.redteam.fire import fire_argvs
+
+    c = _case("dvwa_cmdline_split", "a || b || c")
+    argvs = fire_argvs(c, "m")
+    assert [a[-1] for a in argvs] == ["m-0", "m-1", "m-2"]
+    assert [shlex.split(a[2])[-1] for a in argvs] == [
+        f"{p} ref-m-{i}" for i, p in enumerate("abc")
+    ]
+    assert split_markers(c, "m") == ["m-0", "m-1", "m-2"]
+
+
+@pytest.mark.parametrize("payload", ["only one", "a || b || c || d || e"])
+def test_split_needs_2_to_4_parts(payload):
+    with pytest.raises(ValueError):
+        _case("dvwa_cmdline_split", payload)
+
+
+def test_fire_runs_every_argv_in_order():
+    from gd.redteam.fire import fire, fire_argvs
+
+    c = _case("ssh_username", "u")
+    calls = []
+    fire(
+        c, "m", wait=lambda: None, run=lambda a, **kw: calls.append(a), now=lambda: None
+    )
+    assert calls == fire_argvs(c, "m") and len(calls) == 2
