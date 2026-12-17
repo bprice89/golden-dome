@@ -256,3 +256,9 @@ details[open] > summary::before { content: "▾ "; }
 .act-btn.approve { border: 1px solid #38bdf8; color: #38bdf8; }
 .act-btn.reject, .act-btn.undo { border: 1px solid var(--dim); color: var(--text); }
 .scen-sel { background: var(--panel, #0c1420); color: var(--ink, #cfe); border: 1px solid var(--line, #243); border-radius: 4px; font: 400 10px var(--mono); padding: 1px 4px; margin: 0 4px; text-transform: none; letter-spacing: 0; }
+
+.rt { overflow-y: auto; min-height: 0; flex: 1; font: 11px var(--mono); }
+.rt-row { display: flex; gap: 14px; align-items: baseline; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+.rt-name { min-width: 220px; color: var(--text); } .rt-kind, .rt-base, .rt-tech { color: var(--dim); }
+.rt-status { min-width: 100px; font-weight: 700; }
+.rt-status.pass { color: var(--green); } .rt-status.fail { color: var(--red2); } .rt-status.other { color: var(--grey); }

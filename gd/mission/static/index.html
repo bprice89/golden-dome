@@ -48,6 +48,7 @@
 <nav class="tabs" role="tablist">
   <button id="tab-agents" class="tab" role="tab" aria-selected="true">Agents</button>
   <button id="tab-s1" class="tab" role="tab" aria-selected="false">Attack run</button>
+  <button id="tab-redteam" class="tab" role="tab" aria-selected="false">Red team</button>
 </nav>
 <section id="p-agents" class="bottom panel" data-name="agents">
   <h5>Agents · triage → investigate → respond <span class="meta"></span></h5>
@@ -65,6 +66,10 @@
     <div id="s1-steps" class="steps"></div>
     <div id="s1-tiles" class="tiles"></div>
   </div>
+</section>
+<section id="p-redteam" class="bottom panel" data-name="red team" hidden>
+  <h5>Red team · latest score <span id="rt-run" class="run-name"></span> <span class="meta"></span></h5>
+  <div id="rt-rows" class="rt"></div>
 </section>
 </div>
 

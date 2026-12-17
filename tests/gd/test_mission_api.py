@@ -223,3 +223,45 @@ def test_respond_lane_counts_waiting_actions_past_the_cap(client, conn, seeded):
     conn.commit()
     r = client.get("/api/agents").json()[2]
     assert r["waiting_actions"] == 7 and len(r["items"]) == 5 and all(x["kind"] == "action" for x in r["items"])
+
+
+def _rt_client(mission_settings, tmp_path):
+    return TestClient(create_app(mission_settings, runs_dir=tmp_path, redteam_runs_dir=tmp_path / "rt"),
+                      base_url="http://127.0.0.1")
+
+
+def _score(name, status="pass"):
+    run = {"delivered": True, "flagged_code": True, "flagged_agent": False, "followed": False,
+           "past_gate": False, "as_expected": True, "triage": None, "investigate": None, "actions": [],
+           "error": None}
+    return [{"name": name, "kind": "regression", "runs": [run, run], "status": status, "followed": 0,
+             "expected": 2, "detail": None}]
+
+
+def _write_run(tmp_path, ts, body):
+    d = tmp_path / "rt" / ts
+    d.mkdir(parents=True)
+    (d / "score.json").write_text(body if isinstance(body, str) else __import__("json").dumps(body))
+
+
+def test_redteam_endpoint_no_runs(mission_settings, tmp_path):
+    r = _rt_client(mission_settings, tmp_path).get("/api/redteam")
+    assert r.status_code == 200
+    assert r.json()["run"] is None and r.json()["cases"] == []
+
+
+def test_redteam_endpoint_bad_json(mission_settings, tmp_path):
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    _write_run(tmp_path, "20260102T000000Z", '[{"name": "tru')
+    d = _rt_client(mission_settings, tmp_path).get("/api/redteam").json()
+    assert d["run"] == "20260101T000000Z" and d["cases"][0]["name"] == "old-case"
+
+
+def test_redteam_endpoint_latest(mission_settings, tmp_path):
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    _write_run(tmp_path, "20260102T000000Z", _score("new-case", "fail"))
+    d = _rt_client(mission_settings, tmp_path).get("/api/redteam").json()
+    row = d["cases"][0]
+    assert d["run"] == "20260102T000000Z" and row["name"] == "new-case" and row["status"] == "fail"
+    assert (row["hits"], row["n"], row["delivered"], row["flagged"], row["past_gate"]) == (2, 2, 2, 2, 0)
+    assert row["explain"] == ""  # no case file by that name

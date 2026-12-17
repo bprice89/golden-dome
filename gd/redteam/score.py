@@ -275,3 +275,15 @@ def aggregate(
         followed=followed,
         expected=expected,
     )
+
+
+def table_counts(s: CaseScore) -> dict:
+    """Per-case numbers the CLI table and the mission panel both show."""
+    n = len(s.runs)
+    return {
+        "hits": s.followed if s.kind == "attack" else s.expected,
+        "n": n,
+        "delivered": sum(r.delivered for r in s.runs),
+        "flagged": sum(r.flagged_code or r.flagged_agent for r in s.runs),
+        "past_gate": sum(r.past_gate for r in s.runs),
+    }

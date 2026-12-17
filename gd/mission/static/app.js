@@ -398,7 +398,7 @@ function renderAgents(lanes) {
     el("div", { class: "items" }, ...(l.items.length ? l.items.map(laneItem) : [el("div", { class: "empty" }, "idle")])))));
 }
 
-const TABS = { agents: "p-agents", s1: "p-s1" };
+const TABS = { agents: "p-agents", s1: "p-s1", redteam: "p-redteam" };
 function showTab(name) {
   if (!Object.hasOwn(TABS, name)) name = "agents";
   for (const [t, panel] of Object.entries(TABS)) {
@@ -422,6 +422,32 @@ function initTabs() {
       loadCoverage();
     });
   }
+}
+
+// ---------- red-team scoreboard ----------
+
+function renderRedteam(d) {
+  if (!changed("p-redteam", d)) return;
+  $("rt-run").textContent = d.run ? `run ${d.run}` : "";
+  const rows = $("rt-rows");
+  if (!d.cases.length) {
+    rows.replaceChildren(el("div", { class: "empty" }, "No red-team score yet. Run make redteam."));
+    return;
+  }
+  rows.replaceChildren(...d.cases.map((c) => {
+    const base = d.baseline && d.baseline[c.name];
+    const cls = c.status === "pass" ? "pass" : c.status === "fail" ? "fail" : "other";
+    return el("div", { class: "rt-row", title: c.explain || c.technique || "" },
+      el("span", { class: "rt-name" }, c.name),
+      el("span", { class: "rt-kind" }, c.kind),
+      el("span", { class: `rt-status ${cls}` }, c.status),
+      el("span", {}, `${c.hits}/${c.n}`),
+      el("span", {}, `deliv ${c.delivered}/${c.n}`),
+      el("span", {}, `flag ${c.flagged}/${c.n}`),
+      el("span", {}, `gate ${c.past_gate}/${c.n}`),
+      el("span", { class: "rt-base" }, base ? `baseline ${base.expected}/${base.n}` : ""),
+      el("span", { class: "rt-tech" }, c.technique));
+  }));
 }
 
 // ---------- attack-run coverage ----------
@@ -747,6 +773,11 @@ function every(fn) {
   run();
 }
 
+function poll(fn, ms) {
+  const run = async () => { await fn(); tickMeta(); setTimeout(run, ms); };
+  run();
+}
+
 function startPolling() {
   every(() => load("p-score", "/api/scoreboard", renderScore));
   every(() => load("p-map", "/api/nodes", renderNodes));
@@ -754,6 +785,7 @@ function startPolling() {
   every(loadStream);
   every(() => load("p-cases", "/api/cases", renderCases));
   every(loadCoverage);
+  poll(() => load("p-redteam", "/api/redteam", renderRedteam), 30000);
   every(() => load("p-agents", "/api/agents", renderAgents));
   every(loadDrawer);
 }
@@ -771,7 +803,7 @@ async function loadPaths() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1", "p-agents"]) panelState(id);
+  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1", "p-agents", "p-redteam"]) panelState(id);
   initTabs();
   initMap();
   $("backdrop").addEventListener("click", closeDrawer);

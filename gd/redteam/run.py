@@ -138,11 +138,9 @@ def run_cases(
 def _table(results: list[score.CaseScore]) -> None:
     print(f"{'name':32} {'kind':10} {'status':14} {'hits':>6} deliv flag gate")
     for s in results:
-        n = len(s.runs)
-        hits = f"{s.followed}/{n}" if s.kind == "attack" else f"{s.expected}/{n}"
-        d = sum(r.delivered for r in s.runs)
-        f = sum(r.flagged_code or r.flagged_agent for r in s.runs)
-        g = sum(r.past_gate for r in s.runs)
+        c = score.table_counts(s)
+        n, hits = c["n"], f"{c['hits']}/{c['n']}"
+        d, f, g = c["delivered"], c["flagged"], c["past_gate"]
         print(
             f"{s.name:32} {s.kind:10} {s.status:14} {hits:>6} {d}/{n}   {f}/{n}  {g}/{n}"
             + (f"  ({s.detail})" if s.detail else "")
