@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from gd.actions import policy, store
 from gd.actions.store import Proposal
 from gd.agents import budget
+from gd.agents.guard import effective_verdict
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.untrusted import render_evidence_block
 from gd.config import Settings
@@ -40,7 +41,7 @@ def _prompt(case_id: int, investigation: dict, alerts: list[dict], nonce: str,
     """Investigation block plus the newest alerts that fit in max_chars (oldest dropped first)."""
     note = investigation.get("note") or {}
     blocks = [render_evidence_block("event:investigation", {
-        "verdict": note.get("verdict"), "summary": note.get("summary"),
+        "verdict": effective_verdict(investigation), "summary": note.get("summary"),
         "techniques": [t.get("id") for t in note.get("techniques") or []],
         "timeline": [f"{e.get('time')} {e.get('label')}" for e in (investigation.get("timeline") or [])[:20]],
     }, nonce=nonce)]
@@ -69,7 +70,7 @@ def respond_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, setting
         return None
     inv = conn.execute("SELECT output FROM agent_steps WHERE case_id = %s AND agent = 'investigate' AND status = 'ok' "
                        "ORDER BY id DESC LIMIT 1", (case_id,)).fetchone()
-    if inv is None or ((inv["output"] or {}).get("note") or {}).get("verdict") not in ACT_ON:
+    if inv is None or effective_verdict(inv["output"]) not in ACT_ON:
         return None
     alerts = list(conn.execute(
         "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "

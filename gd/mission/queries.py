@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import psycopg
 
 from gd import memory
+from gd.agents.guard import effective_verdict
 
 from gd.cases import FRESH_SQL
 from gd.store import audit
@@ -69,6 +70,8 @@ def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict 
     if inv and inv["output"]:
         n = inv["output"].get("note") or {}
         c["investigation"] = {k: n.get(k) for k in ("summary", "verdict", "techniques", "scope")}
+        c["investigation"]["verdict"] = effective_verdict(inv["output"])
+        c["investigation"]["guard_reason"] = (inv["output"].get("guard") or {}).get("reason")
         c["investigation"]["timeline"] = inv["output"].get("timeline", [])
     else:
         c["investigation"] = None
@@ -85,7 +88,8 @@ def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict 
 
 AGENTS = ("triage", "investigate", "respond")
 
-_VERDICT = {"triage": "s.output->>'verdict'", "investigate": "s.output->'note'->>'verdict'",
+_VERDICT = {"triage": "coalesce(s.output->'guard'->>'verdict', s.output->>'verdict')",
+            "investigate": "coalesce(s.output->'guard'->>'verdict', s.output->'note'->>'verdict')",
             "respond": "CASE WHEN jsonb_typeof(s.output->'action_ids') = 'array' "
                        "THEN jsonb_array_length(s.output->'action_ids') || ' proposed' END"}
 

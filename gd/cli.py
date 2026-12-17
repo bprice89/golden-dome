@@ -9,6 +9,7 @@ from gd.actions import client as executor_client
 from gd.actions import policy as action_policy
 from gd.actions import store as action_store
 from gd.actions.store import Proposal
+from gd.agents.guard import effective_verdict
 from gd.config import ROOT, load_settings
 from gd.memory import VERDICTS, confirm_case
 from gd.store.db import connect
@@ -50,7 +51,7 @@ def _case(conn, case_id: int) -> int:
         print(f"  #{a['id']} {a['time']:%H:%M:%S} {a['title']}{flags}")
     print("steps:")
     for s in conn.execute("SELECT * FROM agent_steps WHERE case_id = %s ORDER BY id", (case_id,)):
-        verdict = (s["output"] or {}).get("verdict", "")
+        verdict = effective_verdict(s["output"]) or ""
         print(f"  {s['created_at']:%H:%M:%S} {s['agent']} {s['status']} {verdict} "
               f"model={s['model']} tokens={s['input_tokens']}+{s['output_tokens']}")
     return 0

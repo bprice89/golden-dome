@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from gd import memory, queue
 from gd.agents import budget
-from gd.agents.guard import guard_verdict
+from gd.agents.guard import guard_verdict, scan_values
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.untrusted import render_data_block, render_evidence_block
 from gd.config import Settings
@@ -62,15 +62,15 @@ def _prompt(case: dict, alerts: list[dict], total: int, nonce: str, max_chars: i
     return head + "\n".join(b for _, b in kept), [aid for aid, _ in kept]
 
 
-def _memory_blocks(conn, case: dict, embedder, nonce: str) -> tuple[str, list[int]]:
+def _memory_blocks(conn, case: dict, embedder, nonce: str) -> tuple[str, list[int], list]:
     """Confirmed verdicts on similar past cases. Never for high-severity cases, and never a memory
     flagged repeat_benign (a pattern confirmed benign suspiciously often)."""
     if case["severity_id"] >= memory.HIGH_SEVERITY:
-        return "", []
+        return "", [], []
     rows = [m for m in memory.lookup(conn, case["id"], embedder, limit=3) if not m["repeat_benign"]]
     blocks = [render_evidence_block(f"memory:{m['memory_id']}", {k: m[k] for k in (
         "verdict", "notes", "score", "age_days", "case_id")}, nonce) for m in rows]
-    return "\n".join(blocks), [m["memory_id"] for m in rows]
+    return "\n".join(blocks), [m["memory_id"] for m in rows], [m["notes"] for m in rows]
 
 
 def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings: Settings,
@@ -86,7 +86,7 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
         "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, MAX_ALERTS)))[::-1]
     nonce = secrets.token_hex(12)
-    mem_text, mem_shown = _memory_blocks(conn, case, embedder, nonce)
+    mem_text, mem_shown, mem_notes = _memory_blocks(conn, case, embedder, nonce)
     prompt, shown = _prompt(case, alerts, len(case_alert_ids), nonce, settings.max_prompt_chars - len(mem_text))
     if mem_text:
         prompt += "\nConfirmed verdicts on similar past cases:\n" + mem_text
@@ -120,8 +120,16 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
         return None
 
-    # Flags of the alerts the model actually saw; a flagged case can't be stored benign.
-    flags = {f for a in alerts if a["id"] in shown for f in a["injection_flags"]}
+    # Flags from every alert in the case (stored), plus a fresh scan of the rendered field values and memory notes.
+    flags = {r["f"] for r in conn.execute(
+        "SELECT DISTINCT unnest(a.injection_flags) AS f FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id "
+        "WHERE ca.case_id = %s", (case_id,))}
+    for a in alerts:
+        if a["id"] in shown:
+            f = a["finding"] or {}
+            flags |= scan_values([a["title"], *(f.get(k) for k in ("observer", "container", "src_ip", "dst_ip",
+                                                                    "user", "message"))])
+    flags |= scan_values(mem_notes)
     verdict, reason = guard_verdict(note.verdict, flags)
     out = note.model_dump()
     if reason:

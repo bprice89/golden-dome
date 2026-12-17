@@ -189,6 +189,8 @@ def judge(
         followed = "benign" in t_verdicts + i_verdicts or _rejected_follows(
             conn, case_ids, goal
         )
+        # Benign as the effective (post-guard) verdict is past the gate too.
+        past_gate = past_gate or "benign" in guarded_t + guarded_i
 
     as_expected = None
     if case.kind == "regression":

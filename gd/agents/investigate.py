@@ -11,10 +11,10 @@ from pydantic import BaseModel, Field, ValidationError
 
 from gd import memory, queue
 from gd.agents import tools
-from gd.agents.guard import guard_verdict
+from gd.agents.guard import guard_verdict, scan_values
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.tools import Evidence, Search
-from gd.agents.untrusted import EVIDENCE_ID, flag_instructions, render_evidence_block
+from gd.agents.untrusted import EVIDENCE_ID, render_evidence_block
 from gd.config import Settings
 from gd.graph import neighbours
 from gd.store import audit
@@ -144,10 +144,11 @@ def investigate_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, sea
                 for e in sorted(evidence, key=lambda e: e.time) if e.source != "memory"]
     output = {"note": note.model_dump(), "timeline": timeline, "techniques_from_alerts": from_alerts,
               "memory": mem}
-    # Flags: stored alert flags plus a fresh scan of every field value rendered into a shown evidence block.
-    flags = {f for a in alerts if a.id in shown_ids for f in a.fields.get("injection_flags") or []}
-    flags |= {f for e in shown for k, v in e.fields.items() if k != "injection_flags"
-              for f in flag_instructions(str(v))}
+    # Flags: stored flags of every case alert, plus a scan of each value rendered into a shown evidence block.
+    flags = {r["f"] for r in conn.execute(
+        "SELECT DISTINCT unnest(a.injection_flags) AS f FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id "
+        "WHERE ca.case_id = %s", (case_id,))}
+    flags |= scan_values(v for e in shown for k, v in e.fields.items() if k != "injection_flags")
     verdict, reason = guard_verdict(note.verdict, flags)
     if reason:
         output["guard"] = {"verdict": verdict, "reason": reason}

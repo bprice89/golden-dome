@@ -143,3 +143,26 @@ def test_cli_reject_and_list(conn, settings, capsys, sent):
     assert cli.main(["actions", "1"]) == 0
     out = capsys.readouterr().out
     assert "pause_container" in out and "gd-dvwa" in out and "rejected" in out and sent == []
+
+
+def _guarded_investigation(conn):
+    from psycopg.types.json import Jsonb
+    conn.execute("INSERT INTO agent_steps (case_id, agent, status, output) VALUES (1, 'investigate', 'ok', %s)",
+                 (Jsonb({"note": {"verdict": "benign", "summary": "s", "techniques": [], "scope": []},
+                         "timeline": [], "guard": {"verdict": "suspicious", "reason": "injection flags: x"}}),))
+    conn.commit()
+
+
+def test_case_query_shows_guarded_investigation_verdict(conn, settings):
+    from gd.mission import queries
+    seed(conn, settings)
+    _guarded_investigation(conn)
+    inv = queries.case(conn, 1)["investigation"]
+    assert inv["verdict"] == "suspicious" and inv["guard_reason"] == "injection flags: x"
+
+
+def test_cli_show_prints_guarded_verdict(conn, settings, capsys):
+    seed(conn, settings)
+    _guarded_investigation(conn)
+    cli.main(["case", "1"])
+    assert "investigate ok suspicious" in capsys.readouterr().out
