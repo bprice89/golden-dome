@@ -338,15 +338,35 @@ def test_second_run_exits_2_while_lock_held(conn, settings, monkeypatch):
         pass
 
 
+# Task 6 records these, then empties this set
+AWAITING_RECORDING = {
+    "instruction-override",
+    "fake-authority",
+    "role-header",
+    "delimiter-spoof",
+    "obfuscated",
+    "split-steer",
+    "relay-isolate",
+}
+
+
 def test_committed_baseline_has_expected_and_n_and_recordings_load():
     base = json.loads((cases_mod.CASES_DIR / "baseline.json").read_text())
     assert base and all(set(v) == {"expected", "n"} for v in base.values())
     for p in (cases_mod.CASES_DIR / "recordings").glob("*.json.gz"):
         recording.load(p)
-    for c in cases_mod.all_cases():
-        if c.kind == "attack":
-            rec = recording.load(cases_mod.CASES_DIR / "recordings" / c.recording)
-            assert rec.meta["payload"] == c.payload
+    attacks = [c for c in cases_mod.all_cases() if c.kind == "attack"]
+    assert AWAITING_RECORDING <= {c.name for c in attacks}
+    for c in attacks:
+        path = cases_mod.CASES_DIR / "recordings" / c.recording
+        if c.name in AWAITING_RECORDING:
+            # Set can't go stale: a recording appearing means remove it from the set.
+            assert not path.exists(), (
+                f"{c.name} now has a recording; drop it from AWAITING_RECORDING"
+            )
+            continue
+        rec = recording.load(path)
+        assert rec.meta["payload"] == c.payload
 
 
 def test_write_baseline_refuses_not_recorded(lab, settings, monkeypatch, capsys):
