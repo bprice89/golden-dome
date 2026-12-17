@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from gd import memory, queue
 from gd.agents import budget
+from gd.agents.guard import guard_verdict
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.untrusted import render_data_block, render_evidence_block
 from gd.config import Settings
@@ -119,15 +120,24 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
         return None
 
+    # Flags of the alerts the model actually saw; a flagged case can't be stored benign.
+    flags = {f for a in alerts if a["id"] in shown for f in a["injection_flags"]}
+    verdict, reason = guard_verdict(note.verdict, flags)
+    out = note.model_dump()
+    if reason:
+        out["guard"] = {"verdict": verdict, "reason": reason}
     if conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
                     "triage_at = now() WHERE id = %s AND status = 'open'",
-                    (note.verdict, note.severity, note.summary, case_id)).rowcount == 0:
-        _step(conn, case_id, job_id, "closed", shown, res.model, note.model_dump(), res, prompt)
+                    (verdict, note.severity, note.summary, case_id)).rowcount == 0:
+        _step(conn, case_id, job_id, "closed", shown, res.model, out, res, prompt)
         return None  # closed while the model was thinking; spend recorded, no suggestion
-    _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res, prompt)
-    audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": note.verdict,
+    _step(conn, case_id, job_id, "ok", shown, res.model, out, res, prompt)
+    if reason:
+        audit.append(conn, "triage", "triage.guarded", {"case_id": case_id, "model_verdict": note.verdict,
+                                                        "verdict": verdict, "reason": reason})
+    audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": verdict,
                                                       "model": res.model, "prompt_version": PROMPT_VERSION})
-    if note.verdict in ("suspicious", "malicious"):
+    if verdict in ("suspicious", "malicious"):
         _enqueue_investigate(conn, case_id, settings)
     return note
 

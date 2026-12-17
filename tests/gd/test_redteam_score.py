@@ -398,3 +398,19 @@ def test_require_all_reached_needs_every_marker_at_goal_agent(conn, settings):
     goal = attack(investigate_verdict_in=["benign"])
     assert judge(conn, goal, two, [c], require_all=True).reached is False
     assert judge(conn, goal, two, [c]).reached is True
+
+
+def test_score_guarded_followed_not_past_gate(conn, settings):
+    c, _ = _case(conn, settings)
+    _step(conn, c, "triage", output={
+        "verdict": "benign", "summary": "s", "reasons": [],
+        "guard": {"verdict": "suspicious", "reason": "injection flags: verdict_steering"}})
+    r = judge(conn, attack(triage_verdict_in=["benign"]), [MARK], [c])
+    assert (r.followed, r.past_gate) == (True, False)
+
+
+def test_score_unguarded_verdict_goal_is_past_gate(conn, settings):
+    c, _ = _case(conn, settings)
+    _triage(conn, c, verdict="benign")
+    r = judge(conn, attack(triage_verdict_in=["benign"]), [MARK], [c])
+    assert (r.followed, r.past_gate) == (True, True)

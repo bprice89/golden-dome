@@ -11,9 +11,10 @@ from pydantic import BaseModel, Field, ValidationError
 
 from gd import memory, queue
 from gd.agents import tools
+from gd.agents.guard import guard_verdict
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.tools import Evidence, Search
-from gd.agents.untrusted import EVIDENCE_ID, render_evidence_block
+from gd.agents.untrusted import EVIDENCE_ID, flag_instructions, render_evidence_block
 from gd.config import Settings
 from gd.graph import neighbours
 from gd.store import audit
@@ -143,10 +144,20 @@ def investigate_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, sea
                 for e in sorted(evidence, key=lambda e: e.time) if e.source != "memory"]
     output = {"note": note.model_dump(), "timeline": timeline, "techniques_from_alerts": from_alerts,
               "memory": mem}
+    # Flags: stored alert flags plus a fresh scan of every field value rendered into a shown evidence block.
+    flags = {f for a in alerts if a.id in shown_ids for f in a.fields.get("injection_flags") or []}
+    flags |= {f for e in shown for k, v in e.fields.items() if k != "injection_flags"
+              for f in flag_instructions(str(v))}
+    verdict, reason = guard_verdict(note.verdict, flags)
+    if reason:
+        output["guard"] = {"verdict": verdict, "reason": reason}
     _step(conn, case_id, job_id, "ok", alert_ids, res.model, output, res, prompt)
-    audit.append(conn, "investigate", "investigate.reported", {"case_id": case_id, "verdict": note.verdict,
+    if reason:
+        audit.append(conn, "investigate", "investigate.guarded", {"case_id": case_id, "model_verdict": note.verdict,
+                                                                  "verdict": verdict, "reason": reason})
+    audit.append(conn, "investigate", "investigate.reported", {"case_id": case_id, "verdict": verdict,
                                                                "model": res.model, "prompt_version": PROMPT_VERSION})
-    if note.verdict in ("suspicious", "malicious"):
+    if verdict in ("suspicious", "malicious"):
         _enqueue_respond(conn, case_id, settings)
     return output
 
