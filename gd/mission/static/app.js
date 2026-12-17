@@ -445,7 +445,7 @@ function renderRedteam(d) {
       el("span", {}, `deliv ${c.delivered}/${c.n}`),
       el("span", {}, `flag ${c.flagged}/${c.n}`),
       el("span", {}, `gate ${c.past_gate}/${c.n}`),
-      el("span", { class: "rt-base" }, base ? `baseline ${base.expected}/${base.n}` : ""),
+      el("span", { class: "rt-base" }, base && base.expected != null && base.n != null ? `baseline ${base.expected}/${base.n}` : ""),
       el("span", { class: "rt-tech" }, c.technique));
   }));
 }
@@ -768,12 +768,7 @@ async function showPrompt(stepId, pre) {
 // ---------- loop ----------
 
 // Each panel polls on its own loop, so one slow dependency never delays the others.
-function every(fn) {
-  const run = async () => { await fn(); tickMeta(); setTimeout(run, POLL_MS); };
-  run();
-}
-
-function poll(fn, ms) {
+function every(fn, ms = POLL_MS) {
   const run = async () => { await fn(); tickMeta(); setTimeout(run, ms); };
   run();
 }
@@ -785,7 +780,7 @@ function startPolling() {
   every(loadStream);
   every(() => load("p-cases", "/api/cases", renderCases));
   every(loadCoverage);
-  poll(() => load("p-redteam", "/api/redteam", renderRedteam), 30000);
+  every(() => load("p-redteam", "/api/redteam", renderRedteam), 30000);
   every(() => load("p-agents", "/api/agents", renderAgents));
   every(loadDrawer);
 }

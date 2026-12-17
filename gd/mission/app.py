@@ -2,6 +2,7 @@
 that closes a case (core role, audited). Localhost only."""
 import functools
 import json
+import re
 import statistics
 import threading
 import time
@@ -187,10 +188,12 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
         from gd.redteam import cases as cases_mod, run as rt_run, score as rt_score
         root = redteam_runs_dir or rt_run.RUNS_DIR
         scores, name = [], None
-        for d in sorted((p for p in root.glob("*") if p.is_dir()), key=lambda p: p.name, reverse=True) \
+        for d in sorted((p for p in root.glob("*") if p.is_dir() and re.fullmatch(r"\d{8}T\d{6}Z", p.name)), key=lambda p: p.name, reverse=True) \
                 if root.is_dir() else []:
             try:
                 raw = json.loads((d / "score.json").read_text())
+                if not isinstance(raw, list) or not raw:
+                    continue  # wrong shape or empty: fall back to the previous run
                 scores = [rt_score.CaseScore.model_validate(x) for x in raw]
                 name = d.name
                 break

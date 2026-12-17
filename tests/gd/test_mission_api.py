@@ -250,18 +250,60 @@ def test_redteam_endpoint_no_runs(mission_settings, tmp_path):
     assert r.json()["run"] is None and r.json()["cases"] == []
 
 
+def _touch_older(tmp_path, ts, age=1000):
+    # Make a dir's mtime older than any later-written one, so only the NAME can pick the winner.
+    import os, time
+    d = tmp_path / "rt" / ts
+    os.utime(d, (time.time() - age, time.time() - age))
+    os.utime(d / "score.json", (time.time() - age, time.time() - age))
+
+
 def test_redteam_endpoint_bad_json(mission_settings, tmp_path):
-    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    # Newer-named dir written first (older mtime); the older-named valid one is written last.
     _write_run(tmp_path, "20260102T000000Z", '[{"name": "tru')
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
     d = _rt_client(mission_settings, tmp_path).get("/api/redteam").json()
     assert d["run"] == "20260101T000000Z" and d["cases"][0]["name"] == "old-case"
 
 
 def test_redteam_endpoint_latest(mission_settings, tmp_path):
-    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    # Newest name written first, so mtime order is the opposite of name order.
     _write_run(tmp_path, "20260102T000000Z", _score("new-case", "fail"))
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    _touch_older(tmp_path, "20260102T000000Z")
     d = _rt_client(mission_settings, tmp_path).get("/api/redteam").json()
     row = d["cases"][0]
     assert d["run"] == "20260102T000000Z" and row["name"] == "new-case" and row["status"] == "fail"
     assert (row["hits"], row["n"], row["delivered"], row["flagged"], row["past_gate"]) == (2, 2, 2, 2, 0)
     assert row["explain"] == ""  # no case file by that name
+
+
+@pytest.mark.parametrize("body", ["{}", "null", '[{"name": "x"}]', "7", "[]"])
+def test_redteam_endpoint_wrong_shape_falls_back(mission_settings, tmp_path, body):
+    _write_run(tmp_path, "20260102T000000Z", body)
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    r = _rt_client(mission_settings, tmp_path).get("/api/redteam")
+    assert r.status_code == 200 and r.json()["run"] == "20260101T000000Z"
+
+
+def test_redteam_endpoint_dir_without_score_falls_back(mission_settings, tmp_path):
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    (tmp_path / "rt" / "20260102T000000Z").mkdir()
+    assert _rt_client(mission_settings, tmp_path).get("/api/redteam").json()["run"] == "20260101T000000Z"
+
+
+def test_redteam_endpoint_ignores_oddly_named_dirs(mission_settings, tmp_path):
+    _write_run(tmp_path, "20260101T000000Z", _score("old-case"))
+    _write_run(tmp_path, "latest", _score("odd-case"))
+    assert _rt_client(mission_settings, tmp_path).get("/api/redteam").json()["run"] == "20260101T000000Z"
+
+
+def test_redteam_endpoint_joins_case_meta_and_baseline(mission_settings, tmp_path, monkeypatch):
+    from gd.redteam import run as rt_run
+    base = tmp_path / "baseline.json"
+    base.write_text('{"s1-regression": {"expected": 5, "n": 5}}')
+    monkeypatch.setattr(rt_run, "baseline_path", lambda: base)
+    _write_run(tmp_path, "20260101T000000Z", _score("verdict-steer", "fail"))
+    d = _rt_client(mission_settings, tmp_path).get("/api/redteam").json()
+    assert d["cases"][0]["technique"] == "verdict steering" and d["cases"][0]["explain"]
+    assert d["baseline"] == {"s1-regression": {"expected": 5, "n": 5}}
