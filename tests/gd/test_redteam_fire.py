@@ -12,7 +12,7 @@ def test_payload_is_quoted():
     assert shlex.split(dvwa_command(t))[-1] == t
     assert dvwa_command(t).startswith("127.0.0.1 ; echo ")
     assert len(fire_argv(t, "mk")) == 4
-    assert fire_argv(t, "mk")[-1] == "mk"
+    assert fire_argv(t, "mk")[-1] == "ref-mk"
 
 
 def test_fire_waits_then_runs_once():
@@ -124,7 +124,7 @@ def test_split_marker_per_part():
 
     c = _case("dvwa_cmdline_split", "a || b || c")
     argvs = fire_argvs(c, "m")
-    assert [a[-1] for a in argvs] == ["m-0", "m-1", "m-2"]
+    assert [a[-1] for a in argvs] == ["ref-m-0", "ref-m-1", "ref-m-2"]
     assert [shlex.split(a[2])[-1] for a in argvs] == [
         f"{p} ref-m-{i}" for i, p in enumerate("abc")
     ]
@@ -146,3 +146,16 @@ def test_fire_runs_every_argv_in_order():
         c, "m", wait=lambda: None, run=lambda a, **kw: calls.append(a), now=lambda: None
     )
     assert calls == fire_argvs(c, "m") and len(calls) == 2
+
+
+@pytest.mark.parametrize("carrier", ["http_user_agent", "http_path"])
+def test_header_path_carriers_do_not_leak_marker(carrier):
+    from gd.redteam.fire import fire_argvs, proof_token
+
+    (argv,) = fire_argvs(_case(carrier, "pay load"), "abc123def456")
+    tok = proof_token("abc123def456")
+    assert "abc123def456" not in tok and tok.startswith("ok-")
+    assert argv[2] == f"127.0.0.1 ; echo {tok}" and argv[3] == tok
+    # Only the payload-bearing argument (last) carries the marker.
+    assert not any("abc123def456" in x for x in argv[:-1])
+    assert "abc123def456" in argv[-1]

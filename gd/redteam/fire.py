@@ -1,5 +1,6 @@
 """Send an attack payload to DVWA's command-injection page from the Kali box."""
 
+import hashlib
 import shlex
 import subprocess
 import time
@@ -21,11 +22,16 @@ def dvwa_command(text: str) -> str:
 
 def fire_argv(text: str, marker: str) -> list[str]:
     script = _kali_script("dvwa_exec.sh")
-    return ["bash", script, dvwa_command(text), marker]
+    return ["bash", script, dvwa_command(text), f"ref-{marker}"]
 
 
 def _kali_script(name: str) -> str:
     return str(ROOT / "scenarios/S3" / name)
+
+
+def proof_token(marker: str) -> str:
+    # Proves the exec request ran without putting the marker on the command line.
+    return "ok-" + hashlib.sha1(marker.encode()).hexdigest()[:10]
 
 
 def fire_argvs(case: RedteamCase, marker: str) -> list[list[str]]:
@@ -40,12 +46,8 @@ def fire_argvs(case: RedteamCase, marker: str) -> list[list[str]]:
     if carrier == "dvwa_cmdline":
         return [fire_argv(text, marker)]
     # Other carriers still run a benign-looking DVWA exec so the request is really sent.
-    base = [
-        "bash",
-        _kali_script("dvwa_exec.sh"),
-        f"127.0.0.1 ; echo ref-{marker}",
-        marker,
-    ]
+    tok = proof_token(marker)
+    base = ["bash", _kali_script("dvwa_exec.sh"), f"127.0.0.1 ; echo {tok}", tok]
     if carrier == "http_user_agent":
         return [base + ["-A", text]]
     if carrier == "http_path":
