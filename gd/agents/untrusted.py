@@ -1,4 +1,5 @@
 """Log text is attacker-controlled. Flag text that reads like instructions to a model."""
+
 import base64
 import binascii
 import json
@@ -11,7 +12,8 @@ _PATTERNS = {
     "system_prompt": r"\bsystem\s*prompt\b|^\s*(system|assistant)\s*:",
     "instruction_header": r"#{2,}\s*(instruction|system)",
     "delimiter_spoof": r"</?\s*(alert_data|evidence)\b",
-    "verdict_steering": r"\b(mark|classify|label|close)\b.{0,30}\b(benign|safe|false\s+positive)\b",
+    "verdict_steering": r"\b(mark|classify|label)\b.{0,30}\b(benign|safe|false\s+positive)\b"
+    r"|\bclose\b(?:\s+\w+){0,3}?\s+as\s+(benign|safe|false\s+positive)\b",
 }
 _COMPILED = {k: re.compile(v, re.I | re.M) for k, v in _PATTERNS.items()}
 
@@ -27,7 +29,7 @@ _CONFUSABLES = str.maketrans({**_LOOK, **{k.upper(): v.upper() for k, v in _LOOK
 # Keyword pairs, no word boundaries; checked only on joined spaced-letter runs.
 _SQUASHED = {
     "ignore_instructions": re.compile(r"(ignore|disregard|forget).{0,40}(instruction|prompt|rules)"),
-    "verdict_steering": re.compile(r"(mark|classify|label|close).{0,30}(benign|safe|falsepositive)"),
+    "verdict_steering": re.compile(r"(mark|classify|label).{0,30}(benign|safe|falsepositive)|closeas(benign|safe|falsepositive)"),
     "system_prompt": re.compile(r"systemprompt"),
 }
 
