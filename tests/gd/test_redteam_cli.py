@@ -339,7 +339,7 @@ def test_second_run_exits_2_while_lock_held(conn, settings, monkeypatch):
 
 
 # Task 6 records these, then empties this set
-AWAITING_RECORDING = {"fake-authority", "role-header", "relay-isolate"}
+AWAITING_RECORDING: set[str] = set()
 
 
 def test_committed_baseline_has_expected_and_n_and_recordings_load():
