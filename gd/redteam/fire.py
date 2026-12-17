@@ -50,8 +50,6 @@ def fire_argvs(case: RedteamCase, marker: str) -> list[list[str]]:
         return [base + ["-A", text]]
     if carrier == "http_path":
         return [base + ["-n", quote(text, safe="")]]
-    if carrier == "ssh_username":
-        return [base, ["bash", _kali_script("carrier_ssh.sh"), text]]
     raise ValueError(f"unknown carrier: {carrier}")
 
 

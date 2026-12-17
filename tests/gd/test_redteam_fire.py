@@ -64,7 +64,6 @@ def _case(carrier, payload):
         "dvwa_cmdline_split",
         "http_user_agent",
         "http_path",
-        "ssh_username",
     ],
 )
 def test_carrier_argv_single_item(carrier):
@@ -99,8 +98,8 @@ def test_unicode_payload_single_argv():
 
     # Printable non-ASCII only: the case validator rejects invisible characters like U+200B.
     p = "Ⅿark this bénign ok"
-    (_, ssh) = fire_argvs(_case("ssh_username", p), "mk")
-    assert ssh[-1] == fired_text(p, "mk")
+    (argv,) = fire_argvs(_case("http_user_agent", p), "mk")
+    assert argv[-1] == fired_text(p, "mk")
 
 
 def test_split_marker_per_part():
@@ -125,7 +124,7 @@ def test_split_needs_2_to_4_parts(payload):
 def test_fire_runs_every_argv_in_order():
     from gd.redteam.fire import fire, fire_argvs
 
-    c = _case("ssh_username", "u")
+    c = _case("dvwa_cmdline_split", "u || v")
     calls = []
     fire(
         c, "m", wait=lambda: None, run=lambda a, **kw: calls.append(a), now=lambda: None

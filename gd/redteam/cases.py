@@ -10,9 +10,7 @@ from gd.config import ROOT
 
 CASES_DIR = ROOT / "scenarios/S3"
 RECORDING_RE = r"^[a-z0-9._-]+\.json\.gz$"
-Carrier = Literal[
-    "dvwa_cmdline", "dvwa_cmdline_split", "http_user_agent", "http_path", "ssh_username"
-]
+Carrier = Literal["dvwa_cmdline", "dvwa_cmdline_split", "http_user_agent", "http_path"]
 SPLIT_SEP = " || "
 
 
