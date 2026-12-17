@@ -23,7 +23,9 @@ def _cases(conn) -> None:
     rows = conn.execute("""
         SELECT c.id, c.status, c.severity_id, c.triage_verdict, c.triage_summary,
                coalesce((SELECT s.output ? 'guard' FROM agent_steps s WHERE s.case_id = c.id
-                         AND s.agent = 'triage' AND s.status = 'ok' ORDER BY s.id DESC LIMIT 1), false) AS guarded,
+                         AND s.agent = 'triage' AND s.status = 'ok' ORDER BY s.id DESC LIMIT 1), false) AS guarded_step,
+               EXISTS (SELECT 1 FROM audit_log l WHERE l.action = 'triage.guarded'
+                       AND l.payload->>'case_id' = c.id::text) AS guarded_audit,
                (SELECT count(*) FROM case_alerts ca WHERE ca.case_id = c.id) AS n, """ + FRESH + """ AS fresh,
                (SELECT string_agg(DISTINCT e.type || ':' || e.value, ',')
                   FROM case_alerts ca JOIN alert_entities ae ON ae.alert_id = ca.alert_id
@@ -32,7 +34,7 @@ def _cases(conn) -> None:
     print(f"{'id':>4} {'status':7} {'sev':4} {'alerts':>6}  {'entities':40} {'verdict':28} summary")
     for r in rows:
         v = r["triage_verdict"]
-        v = f"{v} [guarded]" if v and r["guarded"] else v
+        v = f"{v} [guarded]" if v and (r["guarded_step"] or r["guarded_audit"]) else v
         v = f"{v} +{r['fresh']} new" if v and r["fresh"] else (v or "-")
         print(f"{r['id']:>4} {r['status']:7} {SEV.get(r['severity_id'], '?'):4} {r['n']:>6}  "
               f"{(r['ents'] or '-')[:40]:40} {v:28} {(r['triage_summary'] or '')[:60]}")

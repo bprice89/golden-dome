@@ -127,3 +127,23 @@ def test_drop_foreign_split_parts_are_own():
     )
     out, n = drop_foreign(rec)
     assert n == 0 and len(out.searches[0]["docs"]) == 2
+
+
+def test_drop_foreign_keeps_doc_with_own_marker_and_foreign_echo():
+    from gd.redteam.recording import drop_foreign
+
+    both = {"full_log": "ref-aaaaaaaaaaaa", "previous_output": "ref-bbbbbbbbbbbb"}
+    rec = _rec().model_copy(update={"markers": ["aaaaaaaaaaaa"], "alerts": [both], "searches": []})
+    out, n = drop_foreign(rec)
+    assert n == 0 and out.alerts == [both]
+
+
+def test_drop_foreign_ignores_lookalike_tokens():
+    from gd.redteam.recording import drop_foreign
+
+    docs = [{"l": "xref-bbbbbbbbbbbb"}, {"l": "ref-" + "b" * 40}]
+    rec = _rec().model_copy(
+        update={"markers": ["aaaaaaaaaaaa"], "searches": [{"index": IDX, "query": {}, "size": 1, "docs": docs}]}
+    )
+    out, n = drop_foreign(rec)
+    assert n == 0 and out.searches[0]["docs"] == docs

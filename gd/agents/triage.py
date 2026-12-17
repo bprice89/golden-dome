@@ -134,9 +134,11 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
     out = note.model_dump()
     if reason:
         out["guard"] = {"verdict": verdict, "reason": reason}
-    if conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
-                    "triage_at = now() WHERE id = %s AND status = 'open'",
-                    (verdict, note.severity, note.summary, case_id)).rowcount == 0:
+    stored = _store_verdict(conn, case_id, verdict, note.severity, note.summary)
+    if stored and stored != verdict:  # a flagged alert joined after the flag read above
+        verdict, reason = stored, "flagged alert joined during triage"
+        out["guard"] = {"verdict": verdict, "reason": reason}
+    if stored is None:
         _step(conn, case_id, job_id, "closed", shown, res.model, out, res, prompt)
         return None  # closed while the model was thinking; spend recorded, no suggestion
     _step(conn, case_id, job_id, "ok", shown, res.model, out, res, prompt)
@@ -148,6 +150,19 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
     if verdict in ("suspicious", "malicious"):
         _enqueue_investigate(conn, case_id, settings)
     return note
+
+
+def _store_verdict(conn: psycopg.Connection, case_id: int, verdict: str, severity: str, summary: str) -> str | None:
+    """Write the verdict; a benign/unknown one is stored suspicious if any case alert is flagged by now.
+    Returns the stored verdict, or None if the case is no longer open."""
+    row = conn.execute(
+        "UPDATE cases SET triage_verdict = CASE WHEN %(v)s IN ('benign', 'unknown') AND EXISTS ("
+        "SELECT 1 FROM case_alerts ca JOIN alerts a ON a.id = ca.alert_id WHERE ca.case_id = cases.id "
+        "AND cardinality(a.injection_flags) > 0) THEN 'suspicious' ELSE %(v)s END, "
+        "triage_severity = %(sev)s, triage_summary = %(sum)s, triage_at = now() "
+        "WHERE id = %(id)s AND status = 'open' RETURNING triage_verdict",
+        {"v": verdict, "sev": severity, "sum": summary, "id": case_id}).fetchone()
+    return row["triage_verdict"] if row else None
 
 
 def _enqueue_investigate(conn: psycopg.Connection, case_id: int, settings: Settings) -> None:

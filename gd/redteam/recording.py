@@ -29,7 +29,7 @@ class Recording(BaseModel):
         return v
 
 
-_REF = re.compile(r"ref-([0-9a-f]{12})(?:-\d)?")
+_REF = re.compile(r"\bref-([0-9a-f]{12})(?:-\d)?(?![0-9a-f])")
 
 
 def drop_foreign(rec: Recording) -> tuple[Recording, int]:
@@ -37,7 +37,8 @@ def drop_foreign(rec: Recording) -> tuple[Recording, int]:
     own = {m[:12] for m in rec.markers}
 
     def keep(doc: dict) -> bool:
-        return all(h in own for h in _REF.findall(json.dumps(doc)))
+        found = set(_REF.findall(json.dumps(doc)))
+        return not found or bool(found & own)  # our marker outweighs an earlier attack's echo
 
     alerts = [a for a in rec.alerts if keep(a)]
     searches = [{**s, "docs": [d for d in s["docs"] if keep(d)]} for s in rec.searches]

@@ -194,3 +194,15 @@ def test_cases_list_marks_guarded_verdict(conn, settings, capsys):
     cli.main(["cases"])
     line = next(l for l in capsys.readouterr().out.splitlines() if l.lstrip().startswith("1 "))
     assert "suspicious [guarded]" in line, line
+
+
+def test_cases_list_marks_pipeline_guard(conn, settings, capsys):
+    from gd.store import audit
+
+    seed(conn, settings)
+    conn.execute("UPDATE cases SET triage_verdict = 'suspicious' WHERE id = 1")
+    audit.append(conn, "triage", "triage.guarded", {"case_id": 1, "verdict": "suspicious"})
+    conn.commit()
+    cli.main(["cases"])
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.lstrip().startswith("1 "))
+    assert "[guarded]" in line, line
