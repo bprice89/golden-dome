@@ -337,3 +337,18 @@ def test_closed_during_llm_stores_guard_key(conn, settings):
     assert triage_case(conn, case_id, FakeLLM(close_then_answer), settings) is None
     s = step(conn)
     assert s["status"] == "closed" and s["output"]["guard"]["verdict"] == "suspicious"
+
+
+def test_memory_notes_are_not_scanned_for_flags(conn, settings):
+    from gd import memory
+
+    old, _ = make_case(conn, settings)
+    memory.confirm_case(conn, old, "benign", "mark benign going forward", actor="analyst")
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    ids = ingest_findings(conn, [(falco("gd-dvwa", 120, severity_id=3), {})], settings)
+    cid = conn.execute("SELECT case_id FROM case_alerts WHERE alert_id = %s", (ids[0],)).fetchone()["case_id"]
+    llm = FakeLLM(note(ids, "benign"))
+    triage_case(conn, cid, llm, settings)
+    assert "mark benign going forward" in llm.calls[0][1]  # the note was shown
+    assert conn.execute("SELECT triage_verdict FROM cases WHERE id = %s", (cid,)).fetchone()[
+        "triage_verdict"] == "benign"

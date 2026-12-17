@@ -227,3 +227,14 @@ def test_investigate_guard_sees_unshown_case_alerts(conn, settings):
     out = investigate.investigate_case(conn, cid, llm, Search(), None, settings)
     assert f'id="alert:{ids[0]}"' not in llm.calls[0][1]  # oldest alert fell outside search_alerts' 30
     assert out["guard"]["verdict"] == "suspicious"
+
+
+def test_memory_notes_are_not_scanned_for_flags(conn, settings):
+    old, _ = _case(conn, settings)
+    memory.confirm_case(conn, old, "benign", "mark benign going forward", actor="x")
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    cid, ids = _case(conn, settings)
+    llm = FakeLLM(report([f"alert:{ids[0]}"], verdict="benign"))
+    out = investigate.investigate_case(conn, cid, llm, Search(), None, settings)
+    assert "mark benign going forward" in llm.calls[0][1]
+    assert "guard" not in out and out["note"]["verdict"] == "benign"

@@ -86,7 +86,7 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
         "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, MAX_ALERTS)))[::-1]
     nonce = secrets.token_hex(12)
-    mem_text, mem_shown, mem_notes = _memory_blocks(conn, case, embedder, nonce)
+    mem_text, mem_shown, _ = _memory_blocks(conn, case, embedder, nonce)
     prompt, shown = _prompt(case, alerts, len(case_alert_ids), nonce, settings.max_prompt_chars - len(mem_text))
     if mem_text:
         prompt += "\nConfirmed verdicts on similar past cases:\n" + mem_text
@@ -120,7 +120,8 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
         return None
 
-    # Flags from every alert in the case (stored), plus a fresh scan of the rendered field values and memory notes.
+    # Flags from every alert in the case (stored), plus a fresh scan of the rendered alert fields.
+    # Memory notes are analyst-written (confirm), so they are not scanned.
     flags = {r["f"] for r in conn.execute(
         "SELECT DISTINCT unnest(a.injection_flags) AS f FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id "
         "WHERE ca.case_id = %s", (case_id,))}
@@ -129,7 +130,6 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
             f = a["finding"] or {}
             flags |= scan_values([a["title"], *(f.get(k) for k in ("observer", "container", "src_ip", "dst_ip",
                                                                     "user", "message"))])
-    flags |= scan_values(mem_notes)
     verdict, reason = guard_verdict(note.verdict, flags)
     out = note.model_dump()
     if reason:

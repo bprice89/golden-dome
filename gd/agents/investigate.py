@@ -148,7 +148,9 @@ def investigate_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, sea
     flags = {r["f"] for r in conn.execute(
         "SELECT DISTINCT unnest(a.injection_flags) AS f FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id "
         "WHERE ca.case_id = %s", (case_id,))}
-    flags |= scan_values(v for e in shown for k, v in e.fields.items() if k != "injection_flags")
+    # Memory notes are analyst-written (confirm), so memory evidence is not scanned.
+    flags |= scan_values(v for e in shown if e.source != "memory" for k, v in e.fields.items()
+                         if k != "injection_flags")
     verdict, reason = guard_verdict(note.verdict, flags)
     if reason:
         output["guard"] = {"verdict": verdict, "reason": reason}
