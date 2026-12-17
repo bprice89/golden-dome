@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from gd.agents import investigate
 from gd.connectors.wazuh import _iso
 from gd.redteam import replay
-from gd.redteam.recording import CapturingSearch, Recording
+from gd.redteam.recording import CapturingSearch, Recording, drop_foreign
 
 POLL_S = 10
 LIMIT = 100
@@ -72,4 +72,4 @@ def capture(
         ).fetchone()["severity_id"]
         investigate._gather(conn, cid, cap, None, sev, None)
     rec.searches = cap.captured
-    return rec
+    return drop_foreign(rec)[0]
