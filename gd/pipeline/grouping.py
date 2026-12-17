@@ -47,4 +47,20 @@ def assign_case(conn: psycopg.Connection, alert_id: int, settings: Settings) -> 
     conn.execute("INSERT INTO case_alerts (case_id, alert_id) VALUES (%s, %s)", (case_id, alert_id))
     audit.append(conn, "pipeline", action, {"case_id": case_id, "alert_id": alert_id})
     queue.enqueue(conn, "triage", case_id, not_before=nb)
+    if row:
+        _guard_benign(conn, case_id, alert_id, settings)
     return case_id
+
+
+def _guard_benign(conn: psycopg.Connection, case_id: int, alert_id: int, settings: Settings) -> None:
+    """A flagged alert joining a case already stored as benign must not leave it benign."""
+    flagged = conn.execute("SELECT cardinality(injection_flags) > 0 AS f FROM alerts WHERE id = %s",
+                           (alert_id,)).fetchone()["f"]
+    prior = conn.execute("SELECT triage_verdict FROM cases WHERE id = %s", (case_id,)).fetchone()["triage_verdict"]
+    if flagged and prior in ("benign", "unknown"):
+        conn.execute("UPDATE cases SET triage_verdict = 'suspicious' WHERE id = %s", (case_id,))
+        from gd.agents.triage import _enqueue_investigate  # late: triage imports the pipeline
+        audit.append(conn, "triage", "triage.guarded",
+                     {"case_id": case_id, "model_verdict": prior, "verdict": "suspicious",
+                      "reason": "flagged alert joined a benign case"})
+        _enqueue_investigate(conn, case_id, settings)

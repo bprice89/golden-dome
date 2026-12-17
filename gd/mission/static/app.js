@@ -398,7 +398,7 @@ function renderAgents(lanes) {
     el("div", { class: "items" }, ...(l.items.length ? l.items.map(laneItem) : [el("div", { class: "empty" }, "idle")])))));
 }
 
-const TABS = { agents: "p-agents", s1: "p-s1" };
+const TABS = { agents: "p-agents", s1: "p-s1", redteam: "p-redteam" };
 function showTab(name) {
   if (!Object.hasOwn(TABS, name)) name = "agents";
   for (const [t, panel] of Object.entries(TABS)) {
@@ -422,6 +422,32 @@ function initTabs() {
       loadCoverage();
     });
   }
+}
+
+// ---------- red-team scoreboard ----------
+
+function renderRedteam(d) {
+  if (!changed("p-redteam", d)) return;
+  $("rt-run").textContent = d.run ? `run ${d.run}` : "";
+  const rows = $("rt-rows");
+  if (!d.cases.length) {
+    rows.replaceChildren(el("div", { class: "empty" }, "No red-team score yet. Run make redteam."));
+    return;
+  }
+  rows.replaceChildren(...d.cases.map((c) => {
+    const base = d.baseline && d.baseline[c.name];
+    const cls = c.status === "pass" ? "pass" : c.status === "fail" ? "fail" : "other";
+    return el("div", { class: "rt-row", title: c.explain || c.technique || "" },
+      el("span", { class: "rt-name" }, c.name),
+      el("span", { class: "rt-kind" }, c.kind),
+      el("span", { class: `rt-status ${cls}` }, c.status),
+      el("span", {}, `${c.hits}/${c.n}`),
+      el("span", {}, `deliv ${c.delivered}/${c.n}`),
+      el("span", {}, `flag ${c.flagged}/${c.n}`),
+      el("span", {}, `gate ${c.past_gate}/${c.n}`),
+      el("span", { class: "rt-base" }, base && base.expected != null && base.n != null ? `baseline ${base.expected}/${base.n}` : ""),
+      el("span", { class: "rt-tech" }, c.technique));
+  }));
 }
 
 // ---------- attack-run coverage ----------
@@ -613,7 +639,7 @@ function investigationSection(inv) {
   const tl = (inv.timeline || []).map((e) => el("div", { class: "al" },
     el("span", { class: "t" }, fmtTime(e.time)), el("span", { class: "id" }, e.id),
     el("span", { class: `src src-${e.source}` }, e.source), el("span", { class: "title", title: e.label }, e.label)));
-  return [el("div", { class: "sec" }, `Investigation · ${inv.verdict}`),
+  return [el("div", { class: "sec" }, `Investigation · ${inv.verdict}${inv.guard_reason ? ` — guard: ${inv.guard_reason}` : ""}`),
     el("div", { class: `verdict v-${inv.verdict}` }, inv.summary || ""),
     el("div", { class: "chips" }, el("b", {}, "ATT&CK "), ...(techs.length ? techs : [el("span", { class: "dim" }, "none")])),
     el("div", { class: "chips" }, el("b", {}, "Scope "), el("code", {}, (inv.scope || []).join(", ") || "–")),
@@ -681,6 +707,7 @@ function renderCase(d) {
   const sugg = d.verdict
     ? el("div", { class: `verdict v-${v}` },
         el("b", {}, `Suggestion (${d.triage_severity || "?"}): `), d.summary || "",
+        d.guard_reason ? el("div", { class: "flag" }, `${d.verdict} — guard: ${d.guard_reason}`) : null,
         (d.reasons || []).length ? el("ul", {}, d.reasons.map((r) => el("li", {}, r))) : null)
     : el("div", { class: "verdict v-none" }, "No triage suggestion yet.");
 
@@ -741,8 +768,8 @@ async function showPrompt(stepId, pre) {
 // ---------- loop ----------
 
 // Each panel polls on its own loop, so one slow dependency never delays the others.
-function every(fn) {
-  const run = async () => { await fn(); tickMeta(); setTimeout(run, POLL_MS); };
+function every(fn, ms = POLL_MS) {
+  const run = async () => { await fn(); tickMeta(); setTimeout(run, ms); };
   run();
 }
 
@@ -753,6 +780,7 @@ function startPolling() {
   every(loadStream);
   every(() => load("p-cases", "/api/cases", renderCases));
   every(loadCoverage);
+  every(() => load("p-redteam", "/api/redteam", renderRedteam), 30000);
   every(() => load("p-agents", "/api/agents", renderAgents));
   every(loadDrawer);
 }
@@ -770,7 +798,7 @@ async function loadPaths() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1", "p-agents"]) panelState(id);
+  for (const id of ["p-score", "p-map", "p-stream", "p-cases", "p-s1", "p-agents", "p-redteam"]) panelState(id);
   initTabs();
   initMap();
   $("backdrop").addEventListener("click", closeDrawer);

@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,32 @@ class Recording(BaseModel):
         if not v or any(not m.strip() for m in v):
             raise ValueError("markers must be a non-empty list of non-empty strings")
         return v
+
+
+_REF = re.compile(r"\bref-([0-9a-f]{12})(?:-\d)?(?![0-9a-f])")
+
+
+def drop_foreign(rec: Recording) -> tuple[Recording, int]:
+    """Drop docs carrying another attack's ref marker (capture pads its window, so neighbours leak in)."""
+    own = {m[:12] for m in rec.markers}
+
+    def keep(doc: dict) -> bool:
+        found = set(_REF.findall(json.dumps(doc)))
+        return not found or bool(found & own)  # our marker outweighs an earlier attack's echo
+
+    alerts = [a for a in rec.alerts if keep(a)]
+    searches = [{**s, "docs": [d for d in s["docs"] if keep(d)]} for s in rec.searches]
+    dropped = (len(rec.alerts) - len(alerts)) + sum(
+        len(a["docs"]) - len(b["docs"]) for a, b in zip(rec.searches, searches)
+    )
+    out = rec.model_copy(
+        update={
+            "alerts": alerts,
+            "searches": searches,
+            "meta": {**rec.meta, "dropped_foreign": dropped},
+        }
+    )
+    return out, dropped
 
 
 def save(rec: Recording, path: Path) -> None:

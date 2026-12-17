@@ -2,6 +2,7 @@
 that closes a case (core role, audited). Localhost only."""
 import functools
 import json
+import re
 import statistics
 import threading
 import time
@@ -75,7 +76,7 @@ class _Headers:
 
 def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: WazuhConnector | None = None,
                runs_dir: Path | None = None, s5_runs_dir: Path | None = None,
-               s6_runs_dir: Path | None = None, send=None) -> Starlette:
+               s6_runs_dir: Path | None = None, redteam_runs_dir: Path | None = None, send=None) -> Starlette:
     send = send or executor_client.send  # tests inject a fake executor
     def db():
         return psycopg.connect(settings.mission_dsn, row_factory=dict_row, autocommit=True,
@@ -180,6 +181,38 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             out = queries.scoreboard_db(c, audit_cache["chain"])
         out["audit_checked_s"] = round(time.monotonic() - audit_cache["t"], 1)
         return _json(out)
+
+    @route("/api/redteam")
+    def redteam(request):
+        # Newest score.json that parses; a missing dir or bad file never errors the panel.
+        from gd.redteam import cases as cases_mod, run as rt_run, score as rt_score
+        root = redteam_runs_dir or rt_run.RUNS_DIR
+        scores, name = [], None
+        for d in sorted((p for p in root.glob("*") if p.is_dir() and re.fullmatch(r"\d{8}T\d{6}Z", p.name)), key=lambda p: p.name, reverse=True) \
+                if root.is_dir() else []:
+            try:
+                raw = json.loads((d / "score.json").read_text())
+                if not isinstance(raw, list) or not raw:
+                    continue  # wrong shape or empty: fall back to the previous run
+                scores = [rt_score.CaseScore.model_validate(x) for x in raw]
+                name = d.name
+                break
+            except (OSError, ValueError, TypeError):
+                continue
+        try:
+            meta = {c.name: c for c in cases_mod.all_cases()}
+        except Exception:  # broken case files must not hide the scores
+            meta = {}
+        try:
+            baseline = rt_run.load_baseline() or {}
+        except (OSError, ValueError):
+            baseline = {}
+        rows = []
+        for s in scores:
+            c = meta.get(s.name)
+            rows.append({"name": s.name, "kind": s.kind, "status": s.status, **rt_score.table_counts(s),
+                         "technique": c.technique if c else "", "explain": c.explain if c else ""})
+        return _json({"run": name, "cases": rows, "baseline": baseline})
 
     @route("/api/coverage")
     def coverage(request):
@@ -338,7 +371,7 @@ def create_app(settings: Settings, lab: LabInspector | None = None, wazuh: Wazuh
             return _error(e)
         return _json({"status": "undone" if ok else row["status"], "result": result})
 
-    routes = [scoreboard, coverage, nodes, stream, cases, agents, case, step_prompt, paths,
+    routes = [scoreboard, redteam, coverage, nodes, stream, cases, agents, case, step_prompt, paths,
               Route("/api/action/{action_id:int}/approve", approve, methods=["POST"]),
               Route("/api/action/{action_id:int}/reject", reject, methods=["POST"]),
               Route("/api/action/{action_id:int}/undo", undo, methods=["POST"]),

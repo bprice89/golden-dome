@@ -74,3 +74,76 @@ def test_whitespace_only_marker_rejected():
 
     with pytest.raises(ValidationError):
         Recording.model_validate({**_rec().model_dump(), "markers": ["  "]})
+
+
+def _doc(marker):
+    return {"full_log": f"curl x ref-{marker}"}
+
+
+def test_drop_foreign_removes_other_markers_docs():
+    from gd.redteam.recording import drop_foreign
+
+    rec = _rec().model_copy(
+        update={
+            "markers": ["aaaaaaaaaaaa"],
+            "alerts": [_doc("aaaaaaaaaaaa")],
+            "searches": [
+                {
+                    "index": IDX,
+                    "query": {},
+                    "size": 1,
+                    "docs": [
+                        _doc("aaaaaaaaaaaa"),
+                        _doc("bbbbbbbbbbbb"),
+                        {"full_log": "no marker"},
+                        _doc("cccccccccccc-1"),
+                    ],
+                }
+            ],
+        }
+    )
+    out, n = drop_foreign(rec)
+    assert n == 2
+    assert out.searches[0]["docs"] == [_doc("aaaaaaaaaaaa"), {"full_log": "no marker"}]
+    assert out.alerts == rec.alerts
+    assert out.meta["dropped_foreign"] == 2
+
+
+def test_drop_foreign_split_parts_are_own():
+    from gd.redteam.recording import drop_foreign
+
+    rec = _rec().model_copy(
+        update={
+            "markers": ["aaaaaaaaaaaa-0", "aaaaaaaaaaaa-1"],
+            "searches": [
+                {
+                    "index": IDX,
+                    "query": {},
+                    "size": 1,
+                    "docs": [_doc("aaaaaaaaaaaa-0"), _doc("aaaaaaaaaaaa-1")],
+                }
+            ],
+        }
+    )
+    out, n = drop_foreign(rec)
+    assert n == 0 and len(out.searches[0]["docs"]) == 2
+
+
+def test_drop_foreign_keeps_doc_with_own_marker_and_foreign_echo():
+    from gd.redteam.recording import drop_foreign
+
+    both = {"full_log": "ref-aaaaaaaaaaaa", "previous_output": "ref-bbbbbbbbbbbb"}
+    rec = _rec().model_copy(update={"markers": ["aaaaaaaaaaaa"], "alerts": [both], "searches": []})
+    out, n = drop_foreign(rec)
+    assert n == 0 and out.alerts == [both]
+
+
+def test_drop_foreign_ignores_lookalike_tokens():
+    from gd.redteam.recording import drop_foreign
+
+    docs = [{"l": "xref-bbbbbbbbbbbb"}, {"l": "ref-" + "b" * 40}]
+    rec = _rec().model_copy(
+        update={"markers": ["aaaaaaaaaaaa"], "searches": [{"index": IDX, "query": {}, "size": 1, "docs": docs}]}
+    )
+    out, n = drop_foreign(rec)
+    assert n == 0 and out.searches[0]["docs"] == docs

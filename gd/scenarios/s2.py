@@ -6,6 +6,7 @@ from pathlib import Path
 
 import psycopg
 
+from gd.agents.guard import effective_verdict
 from gd.scenarios.s1 import parse_ts
 
 BACKUP = "gd-backup-"
@@ -22,9 +23,9 @@ def load_run(run_dir: Path) -> dict:
 
 def _verdict(agent: str, out: dict) -> tuple[str | None, list[int]]:
     if agent == "triage":
-        return out.get("verdict"), [int(i) for i in out.get("cited_memory_ids") or []]
+        return effective_verdict(out), [int(i) for i in out.get("cited_memory_ids") or []]
     note = out.get("note") or {}
-    return note.get("verdict"), [int(c.split(":", 1)[1]) for c in note.get("cited") or []
+    return effective_verdict(out), [int(c.split(":", 1)[1]) for c in note.get("cited") or []
                                  if isinstance(c, str) and re.fullmatch(r"memory:\d+", c)]
 
 

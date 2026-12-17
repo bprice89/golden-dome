@@ -9,6 +9,7 @@ from gd.actions import client as executor_client
 from gd.actions import policy as action_policy
 from gd.actions import store as action_store
 from gd.actions.store import Proposal
+from gd.agents.guard import effective_verdict
 from gd.config import ROOT, load_settings
 from gd.memory import VERDICTS, confirm_case
 from gd.store.db import connect
@@ -21,17 +22,22 @@ FRESH = FRESH_SQL
 def _cases(conn) -> None:
     rows = conn.execute("""
         SELECT c.id, c.status, c.severity_id, c.triage_verdict, c.triage_summary,
+               coalesce((SELECT s.output ? 'guard' FROM agent_steps s WHERE s.case_id = c.id
+                         AND s.agent = 'triage' AND s.status = 'ok' ORDER BY s.id DESC LIMIT 1), false) AS guarded_step,
+               EXISTS (SELECT 1 FROM audit_log l WHERE l.action = 'triage.guarded'
+                       AND l.payload->>'case_id' = c.id::text) AS guarded_audit,
                (SELECT count(*) FROM case_alerts ca WHERE ca.case_id = c.id) AS n, """ + FRESH + """ AS fresh,
                (SELECT string_agg(DISTINCT e.type || ':' || e.value, ',')
                   FROM case_alerts ca JOIN alert_entities ae ON ae.alert_id = ca.alert_id
                   JOIN entities e ON e.id = ae.entity_id WHERE ca.case_id = c.id) AS ents
         FROM cases c ORDER BY c.last_seen DESC""").fetchall()
-    print(f"{'id':>4} {'status':7} {'sev':4} {'alerts':>6}  {'entities':40} {'verdict':18} summary")
+    print(f"{'id':>4} {'status':7} {'sev':4} {'alerts':>6}  {'entities':40} {'verdict':28} summary")
     for r in rows:
         v = r["triage_verdict"]
+        v = f"{v} [guarded]" if v and (r["guarded_step"] or r["guarded_audit"]) else v
         v = f"{v} +{r['fresh']} new" if v and r["fresh"] else (v or "-")
         print(f"{r['id']:>4} {r['status']:7} {SEV.get(r['severity_id'], '?'):4} {r['n']:>6}  "
-              f"{(r['ents'] or '-')[:40]:40} {v:18} {(r['triage_summary'] or '')[:60]}")
+              f"{(r['ents'] or '-')[:40]:40} {v:28} {(r['triage_summary'] or '')[:60]}")
 
 
 def _case(conn, case_id: int) -> int:
@@ -50,9 +56,11 @@ def _case(conn, case_id: int) -> int:
         print(f"  #{a['id']} {a['time']:%H:%M:%S} {a['title']}{flags}")
     print("steps:")
     for s in conn.execute("SELECT * FROM agent_steps WHERE case_id = %s ORDER BY id", (case_id,)):
-        verdict = (s["output"] or {}).get("verdict", "")
+        verdict = effective_verdict(s["output"]) or ""
+        reason = ((s["output"] or {}).get("guard") or {}).get("reason")
         print(f"  {s['created_at']:%H:%M:%S} {s['agent']} {s['status']} {verdict} "
-              f"model={s['model']} tokens={s['input_tokens']}+{s['output_tokens']}")
+              f"model={s['model']} tokens={s['input_tokens']}+{s['output_tokens']}"
+              + (f"  guard: {reason}" if reason else ""))
     return 0
 
 

@@ -136,3 +136,15 @@ def test_prompt_respects_max_prompt_chars(conn, settings):
     respond_case(conn, c, llm, s)
     user = llm.calls[0][1]
     assert len(user) <= 8000 and f"alert:{ids[-1]}" in user and f'"alert:{ids[0]}"' not in user  # newest kept
+
+
+def test_guarded_investigation_still_gets_a_plan(conn, settings):
+    c, ids = _case(conn, settings, verdict="benign")
+    conn.execute("UPDATE agent_steps SET output = output || %s WHERE case_id = %s AND agent = 'investigate'",
+                 (Jsonb({"guard": {"verdict": "suspicious", "reason": "injection flags: verdict_steering"}}), c))
+    llm = FakeLLM(plan(prop(ids)))
+    out = respond_case(conn, c, llm, settings)
+    assert out and _step(conn)["status"] == "ok"
+    block = llm.calls[0][1].split("event:investigation")[1].split("</evidence")[0]
+    assert '"verdict": "suspicious"' in block and "benign" not in block
+    assert "guard_reason" in block and "injection flags: verdict_steering" in block

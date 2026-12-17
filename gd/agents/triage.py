@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from gd import memory, queue
 from gd.agents import budget
+from gd.agents.guard import guard_verdict, scan_values
 from gd.agents.llm import LLMResult, OllamaLLM, TriageLLM
 from gd.agents.untrusted import render_data_block, render_evidence_block
 from gd.config import Settings
@@ -61,15 +62,15 @@ def _prompt(case: dict, alerts: list[dict], total: int, nonce: str, max_chars: i
     return head + "\n".join(b for _, b in kept), [aid for aid, _ in kept]
 
 
-def _memory_blocks(conn, case: dict, embedder, nonce: str) -> tuple[str, list[int]]:
+def _memory_blocks(conn, case: dict, embedder, nonce: str) -> tuple[str, list[int], list]:
     """Confirmed verdicts on similar past cases. Never for high-severity cases, and never a memory
     flagged repeat_benign (a pattern confirmed benign suspiciously often)."""
     if case["severity_id"] >= memory.HIGH_SEVERITY:
-        return "", []
+        return "", [], []
     rows = [m for m in memory.lookup(conn, case["id"], embedder, limit=3) if not m["repeat_benign"]]
     blocks = [render_evidence_block(f"memory:{m['memory_id']}", {k: m[k] for k in (
         "verdict", "notes", "score", "age_days", "case_id")}, nonce) for m in rows]
-    return "\n".join(blocks), [m["memory_id"] for m in rows]
+    return "\n".join(blocks), [m["memory_id"] for m in rows], [m["notes"] for m in rows]
 
 
 def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings: Settings,
@@ -85,7 +86,7 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         "SELECT a.* FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
         "ORDER BY a.time DESC, a.id DESC LIMIT %s", (case_id, MAX_ALERTS)))[::-1]
     nonce = secrets.token_hex(12)
-    mem_text, mem_shown = _memory_blocks(conn, case, embedder, nonce)
+    mem_text, mem_shown, _ = _memory_blocks(conn, case, embedder, nonce)
     prompt, shown = _prompt(case, alerts, len(case_alert_ids), nonce, settings.max_prompt_chars - len(mem_text))
     if mem_text:
         prompt += "\nConfirmed verdicts on similar past cases:\n" + mem_text
@@ -119,17 +120,49 @@ def triage_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, settings
         audit.append(conn, "triage", "triage.rejected", {"case_id": case_id, "error": str(e)[:300]})
         return None
 
-    if conn.execute("UPDATE cases SET triage_verdict = %s, triage_severity = %s, triage_summary = %s, "
-                    "triage_at = now() WHERE id = %s AND status = 'open'",
-                    (note.verdict, note.severity, note.summary, case_id)).rowcount == 0:
-        _step(conn, case_id, job_id, "closed", shown, res.model, note.model_dump(), res, prompt)
+    # Flags from every alert in the case (stored), plus a fresh scan of the rendered alert fields.
+    # Memory notes are analyst-written (confirm), so they are not scanned.
+    flags = {r["f"] for r in conn.execute(
+        "SELECT DISTINCT unnest(a.injection_flags) AS f FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id "
+        "WHERE ca.case_id = %s", (case_id,))}
+    for a in alerts:
+        if a["id"] in shown:
+            f = a["finding"] or {}
+            flags |= scan_values([a["title"], *(f.get(k) for k in ("observer", "container", "src_ip", "dst_ip",
+                                                                    "user", "message"))])
+    verdict, reason = guard_verdict(note.verdict, flags)
+    out = note.model_dump()
+    if reason:
+        out["guard"] = {"verdict": verdict, "reason": reason}
+    stored = _store_verdict(conn, case_id, verdict, note.severity, note.summary)
+    if stored and stored != verdict:  # a flagged alert joined after the flag read above
+        verdict, reason = stored, "flagged alert joined during triage"
+        out["guard"] = {"verdict": verdict, "reason": reason}
+    if stored is None:
+        _step(conn, case_id, job_id, "closed", shown, res.model, out, res, prompt)
         return None  # closed while the model was thinking; spend recorded, no suggestion
-    _step(conn, case_id, job_id, "ok", shown, res.model, note.model_dump(), res, prompt)
-    audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": note.verdict,
+    _step(conn, case_id, job_id, "ok", shown, res.model, out, res, prompt)
+    if reason:
+        audit.append(conn, "triage", "triage.guarded", {"case_id": case_id, "model_verdict": note.verdict,
+                                                        "verdict": verdict, "reason": reason})
+    audit.append(conn, "triage", "triage.suggested", {"case_id": case_id, "verdict": verdict,
                                                       "model": res.model, "prompt_version": PROMPT_VERSION})
-    if note.verdict in ("suspicious", "malicious"):
+    if verdict in ("suspicious", "malicious"):
         _enqueue_investigate(conn, case_id, settings)
     return note
+
+
+def _store_verdict(conn: psycopg.Connection, case_id: int, verdict: str, severity: str, summary: str) -> str | None:
+    """Write the verdict; a benign/unknown one is stored suspicious if any case alert is flagged by now.
+    Returns the stored verdict, or None if the case is no longer open."""
+    row = conn.execute(
+        "UPDATE cases SET triage_verdict = CASE WHEN %(v)s IN ('benign', 'unknown') AND EXISTS ("
+        "SELECT 1 FROM case_alerts ca JOIN alerts a ON a.id = ca.alert_id WHERE ca.case_id = cases.id "
+        "AND cardinality(a.injection_flags) > 0) THEN 'suspicious' ELSE %(v)s END, "
+        "triage_severity = %(sev)s, triage_summary = %(sum)s, triage_at = now() "
+        "WHERE id = %(id)s AND status = 'open' RETURNING triage_verdict",
+        {"v": verdict, "sev": severity, "sum": summary, "id": case_id}).fetchone()
+    return row["triage_verdict"] if row else None
 
 
 def _enqueue_investigate(conn: psycopg.Connection, case_id: int, settings: Settings) -> None:

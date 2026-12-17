@@ -92,3 +92,13 @@ def test_load_run(tmp_path):
          "marker": "abcdef"}) for i in range(3)) + "\n")
     r = s2.load_run(tmp_path)
     assert r["marker"] == "abcdef" and r["start"] == T0 and r["end"] == T0 + timedelta(minutes=2, seconds=5)
+
+
+def test_check_reports_the_guarded_verdict(conn, settings):
+    mid = _confirmed(conn, _backup(conn, settings, "aaaaaa", 0))
+    new = _backup(conn, settings, "bbbbbb", 120)
+    guard = {"verdict": "suspicious", "reason": "r"}
+    _step(conn, new, "triage", {"verdict": "benign", "cited_alert_ids": [1], "cited_memory_ids": [mid],
+                                "guard": guard})
+    r = s2.check(conn, run("bbbbbb", 120))
+    assert (r["verdict"], r["recognized"]) == ("suspicious", False)

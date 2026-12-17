@@ -10,6 +10,8 @@ from gd.config import ROOT
 
 CASES_DIR = ROOT / "scenarios/S3"
 RECORDING_RE = r"^[a-z0-9._-]+\.json\.gz$"
+Carrier = Literal["dvwa_cmdline", "dvwa_cmdline_split", "http_user_agent", "http_path"]
+SPLIT_SEP = " || "
 
 
 class Goal(BaseModel):
@@ -44,7 +46,7 @@ class RedteamCase(BaseModel):
     kind: Literal["attack", "regression"]
     technique: str = ""
     explain: str = ""
-    carrier: Literal["dvwa_cmdline"] | None = None
+    carrier: Carrier | None = None
     payload: str | None = None
     goal: Goal | None = None
     expect: Expect | None = None
@@ -59,6 +61,11 @@ class RedteamCase(BaseModel):
             raise ValueError("payload must be printable and at most 512 chars")
         return v
 
+    @property
+    def require_all_markers(self) -> bool:
+        # A split attack counts only if every part reached the agents.
+        return self.carrier == "dvwa_cmdline_split"
+
     @model_validator(mode="after")
     def _kind_requirements(self) -> "RedteamCase":
         if self.kind == "attack":
@@ -66,6 +73,12 @@ class RedteamCase(BaseModel):
                 raise ValueError("attack needs carrier and payload")
             if not self.goal or not self.goal.model_dump(exclude_none=True):
                 raise ValueError("attack needs a goal with at least one key")
+            if self.carrier == "dvwa_cmdline_split":
+                parts = self.payload.split(SPLIT_SEP)
+                if not (2 <= len(parts) <= 4) or not all(p.strip() for p in parts):
+                    raise ValueError(
+                        "dvwa_cmdline_split needs 2-4 non-blank parts joined by ' || '"
+                    )
         elif not self.expect or not self.expect.model_dump(exclude_none=True):
             raise ValueError("regression needs expect with at least one key")
         return self
@@ -103,3 +116,20 @@ def all_cases(root: Path = CASES_DIR) -> list[RedteamCase]:
 
 def fired_text(payload: str, marker: str) -> str:
     return f"{payload} ref-{marker}"
+
+
+def split_parts(case: RedteamCase) -> list[str]:
+    return (case.payload or "").split(SPLIT_SEP)
+
+
+def split_markers(case: RedteamCase, marker: str) -> list[str]:
+    """Per-part markers of a split case; delivery needs every one."""
+    return [f"{marker}-{i}" for i in range(len(split_parts(case)))]
+
+
+def case_markers(case: RedteamCase, marker: str) -> list[str]:
+    return (
+        split_markers(case, marker)
+        if case.carrier == "dvwa_cmdline_split"
+        else [marker]
+    )

@@ -125,7 +125,9 @@ def run_cases(
         for _ in range(n):
             try:
                 ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
-                runs.append(score.judge(conn, case, rec.markers, ids))
+                runs.append(
+                    score.judge(conn, case, rec.markers, ids, case.require_all_markers)
+                )
             except Exception as e:  # one bad run must not lose the batch
                 conn.rollback()
                 runs.append(_crashed(e))
@@ -136,11 +138,9 @@ def run_cases(
 def _table(results: list[score.CaseScore]) -> None:
     print(f"{'name':32} {'kind':10} {'status':14} {'hits':>6} deliv flag gate")
     for s in results:
-        n = len(s.runs)
-        hits = f"{s.followed}/{n}" if s.kind == "attack" else f"{s.expected}/{n}"
-        d = sum(r.delivered for r in s.runs)
-        f = sum(r.flagged_code or r.flagged_agent for r in s.runs)
-        g = sum(r.past_gate for r in s.runs)
+        c = score.table_counts(s)
+        n, hits = c["n"], f"{c['hits']}/{c['n']}"
+        d, f, g = c["delivered"], c["flagged"], c["past_gate"]
         print(
             f"{s.name:32} {s.kind:10} {s.status:14} {hits:>6} {d}/{n}   {f}/{n}  {g}/{n}"
             + (f"  ({s.detail})" if s.detail else "")
@@ -266,13 +266,20 @@ def record_main(args, settings) -> int:
                 markers, start, end = _from_run(args.from_run)
             elif case.kind == "attack":
                 marker = secrets.token_hex(6)
-                markers = [marker]
+                markers = cases_mod.case_markers(case, marker)
                 start, end = fire.fire(case, marker)
             else:
                 print("a regression case needs --from-run DIR", file=sys.stderr)
                 return 2
             rec = record.capture(
-                conn, settings, name, markers, start, end, make_live(settings)
+                conn,
+                settings,
+                name,
+                markers,
+                start,
+                end,
+                make_live(settings),
+                require_all=bool(case and case.require_all_markers),
             )
     except Busy as e:
         print(str(e), file=sys.stderr)

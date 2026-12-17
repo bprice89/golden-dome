@@ -73,7 +73,7 @@ def test_no_inline_style_attributes(static):
 
 def test_bottom_tabs_and_agents_panel():
     html = (STATIC / "index.html").read_text()
-    for id_ in ("tab-agents", "tab-s1", "p-agents", "agents", "p-s1"):
+    for id_ in ("tab-agents", "tab-s1", "p-agents", "agents", "p-s1", "tab-redteam", "p-redteam"):
         assert f'id="{id_}"' in html, id_
     js = _js()
     assert '"/api/agents"' in js and "renderAgents" in js and "gd.bottomTab" in js
