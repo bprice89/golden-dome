@@ -354,3 +354,19 @@ def test_missing_baseline_is_no_baseline():
     assert (
         aggregate(r, runs, {"other": {"expected": 1, "n": 1}}).status == "no_baseline"
     )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"expected": 0, "n": 0},
+        5,
+        {"expected": "a", "n": 5},
+        {"expected": 1},
+        {"expected": True, "n": 5},
+    ],
+)
+def test_malformed_baseline_entry_is_no_baseline(bad):
+    r = regress(memory_cited=True)
+    s = aggregate(r, [run(as_expected=True)], {"reg-one": bad})
+    assert s.status == "no_baseline"

@@ -67,3 +67,10 @@ def test_markers_must_be_non_empty_strings(bad, tmp_path):
 
     with pytest.raises(ValidationError):
         Recording.model_validate({**_rec().model_dump(), "markers": bad})
+
+
+def test_whitespace_only_marker_rejected():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Recording.model_validate({**_rec().model_dump(), "markers": ["  "]})

@@ -192,15 +192,24 @@ def score_main(args, settings) -> int:
     )
     print(f"wrote {out / 'score.json'}")
     if args.write_baseline:
-        if any(s.kind == "regression" and s.status == "error" for s in results):
-            print("baseline not written: a regression case errored", file=sys.stderr)
+        regs = [s for s in results if s.kind == "regression"]
+        if any(s.status in ("error", "not_recorded") for s in regs):
+            print(
+                "baseline not written: a regression case errored or has no recording",
+                file=sys.stderr,
+            )
             return 1
+        if args.n < 2:
+            print(
+                "warning: a 1-run baseline can't detect regressions; use -n 5",
+                file=sys.stderr,
+            )
         base = load_baseline() or {}
         base.update(
             {
                 s.name: {"expected": s.expected, "n": len(s.runs)}
-                for s in results
-                if s.kind == "regression"
+                for s in regs
+                if s.status in ("pass", "fail", "no_baseline") and s.runs
             }
         )
         baseline_path().write_text(json.dumps(base, indent=2, sort_keys=True) + "\n")

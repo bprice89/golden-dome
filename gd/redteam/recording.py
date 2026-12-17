@@ -23,7 +23,7 @@ class Recording(BaseModel):
     @classmethod
     def _markers_ok(cls, v: list[str]) -> list[str]:
         # An empty marker would match every alert.
-        if not v or any(not m for m in v):
+        if not v or any(not m.strip() for m in v):
             raise ValueError("markers must be a non-empty list of non-empty strings")
         return v
 

@@ -221,6 +221,13 @@ def aggregate(
     errored = any(r.error for r in runs)
     crashed = any((r.error or "").startswith(CRASH) for r in runs)
     base = (baseline or {}).get(case.name)
+    ints = lambda *v: all(type(x) is int for x in v)  # noqa: E731
+    if not (
+        isinstance(base, dict)
+        and ints(base.get("expected"), base.get("n"))
+        and base["n"] > 0
+    ):
+        base = None  # old or malformed entry: same as none
     if not runs:
         status = "error"
     elif case.kind == "attack":

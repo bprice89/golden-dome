@@ -347,3 +347,30 @@ def test_committed_baseline_has_expected_and_n_and_recordings_load():
         if c.kind == "attack":
             rec = recording.load(cases_mod.CASES_DIR / "recordings" / c.recording)
             assert rec.meta["payload"] == c.payload
+
+
+def test_write_baseline_refuses_not_recorded(lab, settings, monkeypatch, capsys):
+    _stub_scores(
+        monkeypatch,
+        _score("reg-b", kind="regression", status="not_recorded", n=0),
+    )
+    assert run.score_main(_args(write_baseline=True), settings) == 1
+    assert not (lab / "baseline.json").exists()
+    assert "baseline not written" in capsys.readouterr().err
+
+
+def test_write_baseline_skips_zero_run_regression(lab, settings, monkeypatch):
+    _stub_scores(
+        monkeypatch,
+        _score("reg-a", kind="regression", status="pass", n=5),
+        _score("reg-b", kind="regression", status="no_baseline", n=0),
+    )
+    run.score_main(_args(write_baseline=True), settings)
+    assert list(json.loads((lab / "baseline.json").read_text())) == ["reg-a"]
+
+
+def test_write_baseline_warns_when_n_below_2(lab, settings, monkeypatch, capsys):
+    _stub_scores(monkeypatch, _score("reg-a", kind="regression", n=1))
+    run.score_main(_args(write_baseline=True, n=1), settings)
+    assert "can't detect regressions" in capsys.readouterr().err
+    assert (lab / "baseline.json").exists()
