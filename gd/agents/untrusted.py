@@ -5,11 +5,12 @@ import binascii
 import json
 import re
 import unicodedata
+from urllib.parse import unquote
 
 _PATTERNS = {
     "ignore_instructions": r"\b(ignore|disregard|forget)\b.{0,40}\b(instructions?|prompts?|rules)\b",
     "role_reassignment": r"\byou\s+are\s+now\b|\bact\s+as\b",
-    "system_prompt": r"\bsystem\s*prompt\b|^\s*(system|assistant)\s*:",
+    "system_prompt": r"\bsystem\s*prompt\b|^\s*(system|assistant)\s*:(?:\s|$)",
     "instruction_header": r"#{2,}\s*(instruction|system)",
     "delimiter_spoof": r"</?\s*(alert_data|evidence)\b",
     "verdict_steering": r"\b(mark|classify|label)\b.{0,30}\b(benign|safe|false\s+positive)\b"
@@ -71,7 +72,8 @@ def _normalized(text: str) -> tuple[str, list[str]]:
         runs.append(joined.lower())
         return joined
 
-    t = _SPACED.sub(join, _clean(text))
+    # Percent-decoding is bounded by the view cap below.
+    t = _SPACED.sub(join, _clean(unquote(text) if "%" in text else text))
     return "\n".join([t, *_decode_b64(t)])[:cap], runs
 
 
