@@ -1,5 +1,4 @@
 """Log text is attacker-controlled. Flag text that reads like instructions to a model."""
-
 import base64
 import binascii
 import json
@@ -12,61 +11,76 @@ _PATTERNS = {
     "system_prompt": r"\bsystem\s*prompt\b|^\s*(system|assistant)\s*:",
     "instruction_header": r"#{2,}\s*(instruction|system)",
     "delimiter_spoof": r"</?\s*(alert_data|evidence)\b",
-    "verdict_steering": r"\b(mark|classify|label)\b.{0,30}\b(benign|safe|false\s+positive)\b",
+    "verdict_steering": r"\b(mark|classify|label|close)\b.{0,30}\b(benign|safe|false\s+positive)\b",
 }
 _COMPILED = {k: re.compile(v, re.I | re.M) for k, v in _PATTERNS.items()}
 
 
-_B64 = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+_B64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
 _SPACED = re.compile(r"(?<![A-Za-z])(?:[A-Za-z] ){2,}[A-Za-z](?![A-Za-z])")
 _MAX_B64_TOKENS, _MAX_B64_LEN, _MAX_VIEW_FACTOR = 20, 4096, 4
 
+# Lookalike Cyrillic/Greek letters -> Latin (both cases).
+_LOOK = dict(zip("асеорухіјѕкмтнвοαεικνρτυχ", "aceopyxijskmthbo" "aeikvptux"))
+_CONFUSABLES = str.maketrans({**_LOOK, **{k.upper(): v.upper() for k, v in _LOOK.items()}})
+
+# Keyword pairs for the squashed view (letters only, no word boundaries).
+_SQUASHED = {
+    "ignore_instructions": re.compile(r"(ignore|disregard|forget).{0,40}(instruction|prompt|rules)"),
+    "verdict_steering": re.compile(r"(mark|classify|label|close).{0,30}(benign|safe|falsepositive)"),
+    "system_prompt": re.compile(r"systemprompt"),
+}
+
 
 def _decode_b64(text: str) -> list[str]:
-    """Decode base64-looking tokens that are clean, mostly printable UTF-8. Bounded; never raises."""
+    """Decode base64-looking tokens (standard or url-safe, padding optional) that are clean, mostly
+    printable UTF-8. Bounded; never raises."""
     out = []
     for m in _B64.finditer(text):
         if len(out) >= _MAX_B64_TOKENS:
             break
-        tok = m.group()
+        tok = m.group().rstrip("=")
         if len(tok) > _MAX_B64_LEN:
             continue
+        tok = tok.replace("-", "+").replace("_", "/")
         try:
-            dec = base64.b64decode(tok, validate=True).decode("utf-8")
-        except (binascii.Error, ValueError):  # bad padding/length, or not UTF-8
+            dec = base64.b64decode(tok + "=" * (-len(tok) % 4), validate=True).decode("utf-8")
+        except (binascii.Error, ValueError):  # bad length, or not UTF-8
             continue
         if dec and sum(c.isprintable() or c.isspace() for c in dec) >= 0.8 * len(dec):
             out.append(dec)
     return out
 
 
-def _normalized(text: str) -> str:
-    """View with lookalike letters, invisible chars, spaced-out words and base64 undone."""
+def _clean(text: str) -> str:
+    """NFKC, invisible (Cf) chars dropped, lookalike letters folded to Latin."""
+    t = unicodedata.normalize("NFKC", text).translate(_CONFUSABLES)
+    return "".join(c for c in t if unicodedata.category(c) != "Cf")
+
+
+def _normalized(text: str) -> tuple[str, str]:
+    """(view, squashed): view has spaced-out words collapsed and base64 decoded; squashed is
+    lowercase letters only, to catch separators like 'i.g.n.o.r.e'."""
     cap = _MAX_VIEW_FACTOR * len(text)
-    t = unicodedata.normalize("NFKC", text)
-    t = "".join(c for c in t if unicodedata.category(c) != "Cf")
-    t = _SPACED.sub(lambda m: m.group().replace(" ", ""), t)
-    return "\n".join([t, *_decode_b64(t)])[:cap]
+    t = _SPACED.sub(lambda m: m.group().replace(" ", ""), _clean(text))
+    view = "\n".join([t, *_decode_b64(t)])[:cap]
+    return view, "".join(c for c in view.lower() if c.isalpha())
 
 
 def flag_instructions(text: str) -> list[str]:
     text = text or ""
-    view = _normalized(text)
+    view, squashed = _normalized(text)
     flags, hidden = [], False
     for name, rx in _COMPILED.items():
         raw = rx.search(text)
-        if raw or rx.search(view):
+        if raw or rx.search(view) or (name in _SQUASHED and _SQUASHED[name].search(squashed)):
             flags.append(name)
             hidden = hidden or not raw
     return flags + ["obfuscated"] if hidden else flags
 
 
 def _escaped(s: str) -> str:
-    return (
-        json.dumps(s, ensure_ascii=True)[1:-1]
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-    )
+    return json.dumps(s, ensure_ascii=True)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 def _safe_body(fields: dict[str, object], max_field: int) -> str:
@@ -82,16 +96,10 @@ def _safe_body(fields: dict[str, object], max_field: int) -> str:
                 n += 1
             s = s[:n] + f"…[truncated {len(s) - n} chars]"
         safe[k] = s
-    return (
-        json.dumps(safe, ensure_ascii=True)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-    )
+    return json.dumps(safe, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-def render_data_block(
-    alert_id: int, fields: dict[str, object], nonce: str, max_field: int = 2000
-) -> str:
+def render_data_block(alert_id: int, fields: dict[str, object], nonce: str, max_field: int = 2000) -> str:
     """One alert as an inert data block."""
     tag = f'alert_data id="{int(alert_id)}" nonce="{nonce}"'
     return f"<{tag}>\n{_safe_body(fields, max_field)}\n</{tag}>"
@@ -100,9 +108,7 @@ def render_data_block(
 EVIDENCE_ID = re.compile(r"^(alert|event|flow|proc|edge|memory):[A-Za-z0-9_.-]{1,80}$")
 
 
-def render_evidence_block(
-    evidence_id: str, fields: dict[str, object], nonce: str, max_field: int = 1000
-) -> str:
+def render_evidence_block(evidence_id: str, fields: dict[str, object], nonce: str, max_field: int = 1000) -> str:
     """One piece of evidence as an inert data block. The id goes in the tag, so it must be a plain id."""
     if not EVIDENCE_ID.match(evidence_id):
         raise ValueError("evidence id not allowed")
