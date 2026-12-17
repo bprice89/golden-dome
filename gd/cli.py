@@ -52,8 +52,10 @@ def _case(conn, case_id: int) -> int:
     print("steps:")
     for s in conn.execute("SELECT * FROM agent_steps WHERE case_id = %s ORDER BY id", (case_id,)):
         verdict = effective_verdict(s["output"]) or ""
+        reason = ((s["output"] or {}).get("guard") or {}).get("reason")
         print(f"  {s['created_at']:%H:%M:%S} {s['agent']} {s['status']} {verdict} "
-              f"model={s['model']} tokens={s['input_tokens']}+{s['output_tokens']}")
+              f"model={s['model']} tokens={s['input_tokens']}+{s['output_tokens']}"
+              + (f"  guard: {reason}" if reason else ""))
     return 0
 
 

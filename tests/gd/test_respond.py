@@ -145,5 +145,6 @@ def test_guarded_investigation_still_gets_a_plan(conn, settings):
     llm = FakeLLM(plan(prop(ids)))
     out = respond_case(conn, c, llm, settings)
     assert out and _step(conn)["status"] == "ok"
-    assert '"verdict": "suspicious"' in llm.calls[0][1] or "suspicious" in llm.calls[0][1]
-    assert "benign" not in llm.calls[0][1].split("event:investigation")[1].split("</evidence")[0]
+    block = llm.calls[0][1].split("event:investigation")[1].split("</evidence")[0]
+    assert '"verdict": "suspicious"' in block and "benign" not in block
+    assert "guard_reason" in block and "injection flags: verdict_steering" in block

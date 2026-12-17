@@ -64,6 +64,7 @@ def case(conn: psycopg.Connection, case_id: int, max_alerts: int = 200) -> dict 
     ok = conn.execute("SELECT output, model FROM agent_steps WHERE case_id = %s AND agent = 'triage' AND status = 'ok' "
                       "ORDER BY id DESC LIMIT 1", (case_id,)).fetchone()
     out = (ok or {}).get("output") or {}
+    c["guard_reason"] = (out.get("guard") or {}).get("reason")
     c["cited"], c["reasons"], c["model"] = out.get("cited_alert_ids", []), out.get("reasons", []), (ok or {}).get("model")
     inv = conn.execute("SELECT output FROM agent_steps WHERE case_id = %s AND agent = 'investigate' AND status = 'ok' "
                        "ORDER BY id DESC LIMIT 1", (case_id,)).fetchone()

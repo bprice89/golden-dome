@@ -613,7 +613,7 @@ function investigationSection(inv) {
   const tl = (inv.timeline || []).map((e) => el("div", { class: "al" },
     el("span", { class: "t" }, fmtTime(e.time)), el("span", { class: "id" }, e.id),
     el("span", { class: `src src-${e.source}` }, e.source), el("span", { class: "title", title: e.label }, e.label)));
-  return [el("div", { class: "sec" }, `Investigation · ${inv.verdict}`),
+  return [el("div", { class: "sec" }, `Investigation · ${inv.verdict}${inv.guard_reason ? ` — guard: ${inv.guard_reason}` : ""}`),
     el("div", { class: `verdict v-${inv.verdict}` }, inv.summary || ""),
     el("div", { class: "chips" }, el("b", {}, "ATT&CK "), ...(techs.length ? techs : [el("span", { class: "dim" }, "none")])),
     el("div", { class: "chips" }, el("b", {}, "Scope "), el("code", {}, (inv.scope || []).join(", ") || "–")),
@@ -681,6 +681,7 @@ function renderCase(d) {
   const sugg = d.verdict
     ? el("div", { class: `verdict v-${v}` },
         el("b", {}, `Suggestion (${d.triage_severity || "?"}): `), d.summary || "",
+        d.guard_reason ? el("div", { class: "flag" }, `${d.verdict} — guard: ${d.guard_reason}`) : null,
         (d.reasons || []).length ? el("ul", {}, d.reasons.map((r) => el("li", {}, r))) : null)
     : el("div", { class: "verdict v-none" }, "No triage suggestion yet.");
 

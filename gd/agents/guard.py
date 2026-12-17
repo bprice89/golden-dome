@@ -32,9 +32,6 @@ def scan_values(values: Iterable) -> set[str]:
         v = stack.pop()
         if isinstance(v, str):
             flags.update(flag_instructions(v))
-            flags.update(
-                flag_instructions(" ".join(v.split()))
-            )  # patterns don't span newlines
         elif isinstance(v, dict):
             stack.extend(v.values())
         elif isinstance(v, (list, tuple, set)):

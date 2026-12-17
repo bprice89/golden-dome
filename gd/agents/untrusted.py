@@ -78,9 +78,10 @@ def _normalized(text: str) -> tuple[str, list[str]]:
 def flag_instructions(text: str) -> list[str]:
     text = text or ""
     view, runs = _normalized(text)
+    flat = " ".join(text.split())  # whitespace runs (newlines, tabs) as one space: plain matching, not obfuscation
     flags, hidden = [], False
     for name, rx in _COMPILED.items():
-        raw = rx.search(text)
+        raw = rx.search(text) or rx.search(flat)
         if raw or rx.search(view) or (name in _SQUASHED and any(_SQUASHED[name].search(r) for r in runs)):
             flags.append(name)
             hidden = hidden or not raw

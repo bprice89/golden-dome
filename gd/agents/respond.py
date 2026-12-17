@@ -41,7 +41,8 @@ def _prompt(case_id: int, investigation: dict, alerts: list[dict], nonce: str,
     """Investigation block plus the newest alerts that fit in max_chars (oldest dropped first)."""
     note = investigation.get("note") or {}
     blocks = [render_evidence_block("event:investigation", {
-        "verdict": effective_verdict(investigation), "summary": note.get("summary"),
+        "verdict": effective_verdict(investigation),
+        "guard_reason": (investigation.get("guard") or {}).get("reason"), "summary": note.get("summary"),
         "techniques": [t.get("id") for t in note.get("techniques") or []],
         "timeline": [f"{e.get('time')} {e.get('label')}" for e in (investigation.get("timeline") or [])[:20]],
     }, nonce=nonce)]
