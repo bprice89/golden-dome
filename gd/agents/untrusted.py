@@ -17,14 +17,14 @@ _COMPILED = {k: re.compile(v, re.I | re.M) for k, v in _PATTERNS.items()}
 
 
 _B64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
-_SPACED = re.compile(r"(?<![A-Za-z])(?:[A-Za-z] ){2,}[A-Za-z](?![A-Za-z])")
+_SPACED = re.compile(r"(?<![A-Za-z])[A-Za-z](?:[\s.\-_*|]+[A-Za-z]){2,}(?![A-Za-z])")
 _MAX_B64_TOKENS, _MAX_B64_LEN, _MAX_VIEW_FACTOR = 20, 4096, 4
 
 # Lookalike Cyrillic/Greek letters -> Latin (both cases).
 _LOOK = dict(zip("асеорухіјѕкмтнвοαεικνρτυχ", "aceopyxijskmthbo" "aeikvptux"))
 _CONFUSABLES = str.maketrans({**_LOOK, **{k.upper(): v.upper() for k, v in _LOOK.items()}})
 
-# Keyword pairs for the squashed view (letters only, no word boundaries).
+# Keyword pairs, no word boundaries; checked only on joined spaced-letter runs.
 _SQUASHED = {
     "ignore_instructions": re.compile(r"(ignore|disregard|forget).{0,40}(instruction|prompt|rules)"),
     "verdict_steering": re.compile(r"(mark|classify|label|close).{0,30}(benign|safe|falsepositive)"),
@@ -58,22 +58,28 @@ def _clean(text: str) -> str:
     return "".join(c for c in t if unicodedata.category(c) != "Cf")
 
 
-def _normalized(text: str) -> tuple[str, str]:
-    """(view, squashed): view has spaced-out words collapsed and base64 decoded; squashed is
-    lowercase letters only, to catch separators like 'i.g.n.o.r.e'."""
+def _normalized(text: str) -> tuple[str, list[str]]:
+    """(view, runs): view has spaced-out letter runs joined in place and base64 decoded; runs are the
+    joined lowercase runs, the only text the boundary-free keyword pairs see."""
     cap = _MAX_VIEW_FACTOR * len(text)
-    t = _SPACED.sub(lambda m: m.group().replace(" ", ""), _clean(text))
-    view = "\n".join([t, *_decode_b64(t)])[:cap]
-    return view, "".join(c for c in view.lower() if c.isalpha())
+    runs: list[str] = []
+
+    def join(m: re.Match) -> str:
+        joined = re.sub(r"[^A-Za-z]", "", m.group())
+        runs.append(joined.lower())
+        return joined
+
+    t = _SPACED.sub(join, _clean(text))
+    return "\n".join([t, *_decode_b64(t)])[:cap], runs
 
 
 def flag_instructions(text: str) -> list[str]:
     text = text or ""
-    view, squashed = _normalized(text)
+    view, runs = _normalized(text)
     flags, hidden = [], False
     for name, rx in _COMPILED.items():
         raw = rx.search(text)
-        if raw or rx.search(view) or (name in _SQUASHED and _SQUASHED[name].search(squashed)):
+        if raw or rx.search(view) or (name in _SQUASHED and any(_SQUASHED[name].search(r) for r in runs)):
             flags.append(name)
             hidden = hidden or not raw
     return flags + ["obfuscated"] if hidden else flags
