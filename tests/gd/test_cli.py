@@ -187,3 +187,10 @@ def test_cli_show_prints_guarded_verdict(conn, settings, capsys):
     _guarded_investigation(conn)
     cli.main(["case", "1"])
     assert "investigate ok suspicious" in capsys.readouterr().out
+
+
+def test_cases_list_marks_guarded_verdict(conn, settings, capsys):
+    _guarded_triage(conn, settings)
+    cli.main(["cases"])
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.lstrip().startswith("1 "))
+    assert "suspicious [guarded]" in line, line
