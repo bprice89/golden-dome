@@ -8,6 +8,14 @@ networks:
     internal: true
     driver_opts: { com.docker.network.bridge.name: gd-corp }
     ipam: { config: [{ subnet: 172.21.0.0/16, gateway: 172.21.0.1 }] }
+  # Agent channel only (laptop <-> relay). Not a lab subnet, so containment's isolate leaves it up, like real
+  # EDR isolation keeping the console link.
+  mgmt:
+    name: gd-laptop-mgmt
+    internal: true
+    # No IP on the VM's side of the bridge: the laptop and relay share L2, and a gateway would expose VM services.
+    driver_opts: { com.docker.network.bridge.name: gd-laptop-mgmt, com.docker.network.bridge.inhibit_ipv4: "true" }
+    ipam: { config: [{ subnet: 172.22.0.0/24, gateway: 172.22.0.1 }] }
   attacker: { name: gd-attacker, external: true }
   wazuh: { name: gd-wazuh, external: true }
 
@@ -28,6 +36,7 @@ services:
     networks:
       corp: { ipv4_address: 172.21.250.10 }
       attacker: { ipv4_address: 172.19.250.10 }
+      mgmt: { ipv4_address: 172.22.0.10 }
     # osqueryd (root) maps sockets to processes by reading other users' /proc/<pid>/fd links, which needs
     # ptrace-read. alice's processes run with no effective capabilities, so this doesn't reach her.
     cap_add: [SYS_PTRACE]
@@ -48,5 +57,5 @@ services:
     hostname: gd-wazuh-relay
     restart: unless-stopped
     networks:
-      corp: { ipv4_address: 172.21.250.2 }
+      mgmt: { ipv4_address: 172.22.0.2 }
       wazuh: {}

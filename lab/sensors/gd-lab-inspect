@@ -8,7 +8,10 @@ case "$#:${1:-}" in
     case "$2" in
       gd-attacker|gd-dmz|gd-internal)
         exec docker network inspect "$2" --format '{{range .Containers}}{{.Name}}|{{.IPv4Address}}{{"\n"}}{{end}}' ;;
+      gd-corp)  # S6 laptop LAN: absent while the laptop is down (empty, not an error); other failures still fail
+        [ -n "$(docker network ls -q --filter name=^gd-corp$)" ] || exit 0
+        exec docker network inspect gd-corp --format '{{range .Containers}}{{.Name}}|{{.IPv4Address}}{{"\n"}}{{end}}' ;;
     esac ;;
 esac
-echo "usage: gd-lab-inspect ps | net <gd-attacker|gd-dmz|gd-internal>" >&2
+echo "usage: gd-lab-inspect ps | net <gd-attacker|gd-dmz|gd-internal|gd-corp>" >&2
 exit 64

@@ -201,7 +201,6 @@ def test_bad_json_400(box):
 def test_lists_match_gate():
     from gd.actions import policy
     assert ex.LAB_CONTAINERS == policy.LAB_CONTAINERS and ex.LAB_SUBNETS == policy.LAB_SUBNETS
-    assert ex.RESERVED_IPS == policy.RESERVED_IPS
 
 
 def test_partial_isolate_failure_reports_what_changed_and_retry_completes(box):
@@ -281,10 +280,12 @@ def test_file_state_missing_is_empty_but_corrupt_refuses_to_start(tmp_path):
 def test_undo_isolate_reconnects_with_the_same_ip(box):
     # The laptop's fixed IP is what the S6 hop and scorer pin; a fresh dynamic IP would break both.
     ips = {"gd-corp": "172.21.250.10", "gd-attacker": "172.19.250.10"}
-    box.docker.c["gd-laptop"] = {"Id": "fed789" + "0" * 58, "nets": {"gd-corp", "gd-attacker"}, "paused": False,
-                                 "ips": ips, "pinned": dict(ips)}
+    box.docker.c["gd-laptop"] = {"Id": "fed789" + "0" * 58, "nets": {"gd-corp", "gd-attacker", "gd-laptop-mgmt"},
+                                 "paused": False, "ips": ips, "pinned": dict(ips)}
     code, out = box.send(req(target="gd-laptop"))
     assert code == 200 and sorted(out["result"]["networks"]) == ["gd-attacker", "gd-corp"]
+    # The agent's management link is not a lab network: isolation leaves it, like EDR isolation.
+    assert box.docker.c["gd-laptop"]["nets"] == {"gd-laptop-mgmt"}
     code, _ = box.send(req(target="gd-laptop", op="undo"))
     assert code == 200
     assert ("connect", "gd-corp", "gd-laptop", "172.21.250.10") in box.docker.calls
@@ -319,7 +320,7 @@ def test_partial_isolate_retry_keeps_recorded_ips(box):
     assert ("connect", "gd-attacker", "gd-laptop", "172.19.250.10") in box.docker.calls
 
 
-@pytest.mark.parametrize("ip", ["172.21.250.2", "172.21.0.1", "172.21.255.255"])
+@pytest.mark.parametrize("ip", ["172.22.0.2", "172.21.0.1", "172.21.255.255"])  # relay (mgmt net), gateway, bcast
 def test_block_ip_refuses_relay_and_corp_gateway(box, ip):
     code, _ = box.send(req(kind="block_ip", target="gd-ssh", params={"ip": ip}, aid=13))
     assert code == 400

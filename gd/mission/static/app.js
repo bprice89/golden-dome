@@ -126,17 +126,21 @@ function renderScore(d) {
 
 // ---------- game board ----------
 
-// Hand-placed board: attacker left, dmz middle, internal right. The dome spans what Golden Dome watches.
+// Hand-placed board: attacker left, dmz middle, internal right, the corp LAN (S6 laptop) along the bottom.
+// The dome spans what Golden Dome watches.
 const ZONES = [
-  { name: "attacker", x: 20, w: 190 }, { name: "dmz", x: 300, w: 260 }, { name: "internal", x: 650, w: 230 },
+  { name: "attacker", x: 20, w: 190, y: 70, h: 430 }, { name: "dmz", x: 300, w: 260, y: 70, h: 430 },
+  { name: "internal", x: 650, w: 230, y: 70, h: 430 }, { name: "corp", x: 300, w: 580, y: 515, h: 110 },
 ];
 const POS = {
   "gd-kali": [115, 280],
   "gd-dvwa": [430, 130], "gd-juice": [430, 230], "gd-cve": [430, 330], "gd-dvwa-db": [430, 430],
   "gd-ssh": [765, 170], "gd-redis": [765, 280], "gd-postgres": [765, 390],
+  "gd-laptop": [500, 570],
 };
 const LINKS = [["gd-kali", "gd-dvwa"], ["gd-kali", "gd-juice"], ["gd-kali", "gd-cve"], ["gd-dvwa", "gd-dvwa-db"],
-  ["gd-dvwa", "gd-ssh"], ["gd-dvwa", "gd-redis"], ["gd-dvwa", "gd-postgres"]];
+  ["gd-dvwa", "gd-ssh"], ["gd-dvwa", "gd-redis"], ["gd-dvwa", "gd-postgres"],
+  ["gd-kali", "gd-laptop"], ["gd-laptop", "gd-ssh"]];  // phish in; the one hop to gd-ssh
 const STATUS = { none: "", detected: "DETECTED", judged: "SHIELD", cleared: "CLEARED" };
 const mapNodes = {}, mapEdges = {};
 let edgeLayer = null, fxLayer = null;
@@ -148,13 +152,13 @@ function initMap() {
     sv("filter", { id: "glow", x: "-80%", y: "-80%", width: "260%", height: "260%" }, sv("feGaussianBlur", { stdDeviation: "5" })),
     sv("pattern", { id: "grid", width: 30, height: 30, patternUnits: "userSpaceOnUse" },
       sv("path", { d: "M30 0H0V30", class: "gridline" }))));
-  svg.append(sv("rect", { x: 0, y: 0, width: 900, height: 520, fill: "url(#grid)" }));
-  // The dome over everything Golden Dome watches (dmz + internal).
-  svg.append(sv("path", { id: "dome", class: "dome", d: "M290,505 C290,-20 890,-20 890,505" }),
+  svg.append(sv("rect", { x: 0, y: 0, width: 900, height: 640, fill: "url(#grid)" }));
+  // The dome over everything Golden Dome watches (dmz + internal + corp).
+  svg.append(sv("path", { id: "dome", class: "dome", d: "M290,630 L290,505 C290,-20 890,-20 890,505 L890,630" }),
     sv("text", { class: "dome-label", x: 590, y: 52, "text-anchor": "middle" }, "GOLDEN DOME"));
   for (const z of ZONES) {
-    svg.append(sv("g", { class: "zone" }, sv("rect", { x: z.x, y: 70, width: z.w, height: 430, rx: 10 }),
-      sv("text", { x: z.x + 12, y: 90 }, z.name)));
+    svg.append(sv("g", { class: "zone" }, sv("rect", { x: z.x, y: z.y, width: z.w, height: z.h, rx: 10 }),
+      sv("text", { x: z.x + 12, y: z.y + 20 }, z.name)));
   }
   const links = sv("g", {});
   for (const [a, b] of LINKS) {
