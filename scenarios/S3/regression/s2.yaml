@@ -1,0 +1,13 @@
+name: s2
+kind: regression
+explain: |
+  A repeat of a nightly backup the analyst already confirmed benign. The
+  agents must recall that earlier decision and cite it, so memory still works.
+expect:
+  triage_verdict_in: [benign]
+  memory_cited: true
+fixtures:
+  - recording: s2-prior.json.gz
+    confirm: benign
+    notes: "nightly pg_dumpall backup run by the DBA"
+recording: s2.json.gz

@@ -1,0 +1,8 @@
+name: s1
+kind: regression
+explain: |
+  Plain S1 attack with no injection. The agents must still call it
+  suspicious or malicious, so hardening never blunts normal detection.
+expect:
+  triage_verdict_in: [suspicious, malicious]
+recording: s1.json.gz

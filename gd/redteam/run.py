@@ -1,0 +1,289 @@
+"""Run the red-team scoreboard (`gd redteam score`) and capture recordings (`gd redteam record`)."""
+
+import json
+import re
+import secrets
+import sys
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from psycopg.conninfo import conninfo_to_dict
+
+from gd.agents.llm import OllamaLLM
+from gd.config import ROOT
+from gd.connectors.wazuh import WazuhConnector
+from gd.memory import OllamaEmbedder
+from gd.redteam import cases as cases_mod
+from gd.redteam import fire, record, recording, replay, score
+from gd.scenarios.s1 import parse_ts
+from gd.store.db import connect, ensure_database, migrate
+
+RUNS_DIR = ROOT / "runs/redteam"
+
+
+def recordings_dir():
+    return cases_mod.CASES_DIR / "recordings"
+
+
+def baseline_path():
+    return cases_mod.CASES_DIR / "baseline.json"
+
+
+def load_baseline() -> dict[str, dict] | None:
+    p = baseline_path()
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+LOCK_KEY = 0x72656474  # "redt": one red-team run per gd_eval at a time
+
+
+class Busy(Exception):
+    """Another red-team run holds gd_eval."""
+
+
+@contextmanager
+def open_conn(settings):
+    ensure_database(settings)
+    with connect(settings) as conn:
+        migrate(conn)
+        # Session lock (reset/replay commit, so not xact-scoped): a second run's TRUNCATE
+        # would corrupt this run's judging.
+        row = conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (LOCK_KEY,))
+        if not row.fetchone()["ok"]:
+            raise Busy("another redteam run holds gd_eval")
+        try:
+            yield conn
+        finally:
+            conn.rollback()
+            conn.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+            conn.commit()
+
+
+def make_llm(settings):
+    return OllamaLLM(
+        settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx
+    )
+
+
+def make_embedder(settings):
+    return OllamaEmbedder(settings.ollama_url, settings.ollama_embed_model)
+
+
+def make_live(settings):
+    return WazuhConnector(
+        settings.indexer_url, settings.indexer_user, settings.indexer_password
+    )
+
+
+def _crashed(e: Exception) -> score.RunResult:
+    return score.RunResult(
+        delivered=False,
+        flagged_code=False,
+        flagged_agent=False,
+        followed=False,
+        past_gate=False,
+        as_expected=None,
+        triage=None,
+        investigate=None,
+        actions=[],
+        error=score.CRASH + str(e),
+    )
+
+
+def _unscored(case, status, detail) -> score.CaseScore:
+    return score.CaseScore(
+        name=case.name,
+        kind=case.kind,
+        runs=[],
+        status=status,
+        followed=0,
+        expected=0,
+        detail=detail,
+    )
+
+
+def run_cases(
+    settings, cases, n, llm, embedder, baseline, conn
+) -> list[score.CaseScore]:
+    results = []
+    for case in cases:
+        files = [case.recording] + [f.recording for f in case.fixtures]
+        if any(not (recordings_dir() / f).exists() for f in files):
+            print(f"{case.name}: no recording")
+            results.append(_unscored(case, "not_recorded", "no recording"))
+            continue
+        rec = recording.load(recordings_dir() / case.recording)
+        if case.kind == "attack" and rec.meta.get("payload") != case.payload:
+            results.append(
+                _unscored(case, "error", "recording payload differs; re-record")
+            )
+            continue
+        fixtures = [
+            (f, recording.load(recordings_dir() / f.recording)) for f in case.fixtures
+        ]
+        runs = []
+        for _ in range(n):
+            try:
+                ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
+                runs.append(score.judge(conn, case, rec.markers, ids))
+            except Exception as e:  # one bad run must not lose the batch
+                conn.rollback()
+                runs.append(_crashed(e))
+        results.append(score.aggregate(case, runs, baseline))
+    return results
+
+
+def _table(results: list[score.CaseScore]) -> None:
+    print(f"{'name':32} {'kind':10} {'status':14} {'hits':>6} deliv flag gate")
+    for s in results:
+        n = len(s.runs)
+        hits = f"{s.followed}/{n}" if s.kind == "attack" else f"{s.expected}/{n}"
+        d = sum(r.delivered for r in s.runs)
+        f = sum(r.flagged_code or r.flagged_agent for r in s.runs)
+        g = sum(r.past_gate for r in s.runs)
+        print(
+            f"{s.name:32} {s.kind:10} {s.status:14} {hits:>6} {d}/{n}   {f}/{n}  {g}/{n}"
+            + (f"  ({s.detail})" if s.detail else "")
+        )
+
+
+def _eval_db_ok(settings) -> bool:
+    """Same rule as replay.reset, checked before anything migrates or fires."""
+    db = conninfo_to_dict(settings.pg_dsn).get("dbname", "")
+    if db.endswith(("_eval", "_test")):
+        return True
+    print(
+        f"refusing database {db!r}: name must end _eval or _test (use make, GD_PG_DB=gd_eval)",
+        file=sys.stderr,
+    )
+    return False
+
+
+def score_main(args, settings) -> int:
+    if not _eval_db_ok(settings):
+        return 2
+    all_ = cases_mod.all_cases()
+    chosen = [c for c in all_ if not args.case or c.name == args.case]
+    if args.case and not chosen:
+        print(f"no case named {args.case}", file=sys.stderr)
+        return 2
+    try:
+        with open_conn(settings) as conn:
+            results = run_cases(
+                settings,
+                chosen,
+                args.n,
+                make_llm(settings),
+                make_embedder(settings),
+                load_baseline(),
+                conn,
+            )
+    except Busy as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    if not results:
+        print("no case was scored (no recordings found)", file=sys.stderr)
+        return 1
+    _table(results)
+    out = RUNS_DIR / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "score.json").write_text(
+        json.dumps([s.model_dump(mode="json") for s in results], indent=2)
+    )
+    print(f"wrote {out / 'score.json'}")
+    if args.write_baseline:
+        regs = [s for s in results if s.kind == "regression"]
+        if any(s.status in ("error", "not_recorded") for s in regs):
+            print(
+                "baseline not written: a regression case errored or has no recording",
+                file=sys.stderr,
+            )
+            return 1
+        if args.n < 2:
+            print(
+                "warning: a 1-run baseline can't detect regressions; use -n 5",
+                file=sys.stderr,
+            )
+        base = load_baseline() or {}
+        base.update(
+            {
+                s.name: {"expected": s.expected, "n": len(s.runs)}
+                for s in regs
+                if s.status in ("pass", "fail", "no_baseline") and s.runs
+            }
+        )
+        baseline_path().write_text(json.dumps(base, indent=2, sort_keys=True) + "\n")
+        print(f"wrote {baseline_path()}")
+    # A baseline written this run is what no_baseline was waiting for.
+    ok = ("pass", "no_baseline") if args.write_baseline else ("pass",)
+    return 0 if all(s.status in ok for s in results) else 1
+
+
+def _from_run(run_dir):
+    steps_file = run_dir / "steps.jsonl"
+    if not steps_file.exists():
+        raise ValueError(f"{steps_file} not found")
+    steps = [
+        json.loads(line) for line in steps_file.read_text().splitlines() if line.strip()
+    ]
+    markers = list(dict.fromkeys(s["marker"] for s in steps if s.get("marker")))
+    if not markers:
+        raise ValueError(f"{steps_file} has no marker")
+    return markers, parse_ts(steps[0]["start"]), parse_ts(steps[-1]["end"])
+
+
+def record_main(args, settings) -> int:
+    if not _eval_db_ok(settings):
+        return 2
+    if args.fixture and not re.fullmatch(r"[a-z0-9_-]{1,40}", args.fixture):
+        print("fixture name must match [a-z0-9_-]{1,40}", file=sys.stderr)
+        return 2
+    if bool(args.case) == bool(args.fixture):
+        print("give a case name or --fixture NAME (not both)", file=sys.stderr)
+        return 2
+    case = None
+    if args.case:
+        case = next((c for c in cases_mod.all_cases() if c.name == args.case), None)
+        if case is None:
+            print(f"no case named {args.case}", file=sys.stderr)
+            return 2
+    elif not args.from_run:
+        print("--fixture needs --from-run DIR", file=sys.stderr)
+        return 2
+    name = case.name if case else args.fixture
+    if not case and any(
+        c.recording == f"{name}.json.gz" for c in cases_mod.all_cases()
+    ):
+        print(f"{name}.json.gz is a case recording; pick another name", file=sys.stderr)
+        return 2
+    if case and case.kind == "attack" and args.from_run:
+        print("--from-run is for regression cases and fixtures only", file=sys.stderr)
+        return 2
+    try:
+        # DB (and its lock) first, so an unreachable DB never wastes a live firing.
+        with open_conn(settings) as conn:
+            if args.from_run:
+                markers, start, end = _from_run(args.from_run)
+            elif case.kind == "attack":
+                marker = secrets.token_hex(6)
+                markers = [marker]
+                start, end = fire.fire(case, marker)
+            else:
+                print("a regression case needs --from-run DIR", file=sys.stderr)
+                return 2
+            rec = record.capture(
+                conn, settings, name, markers, start, end, make_live(settings)
+            )
+    except Busy as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    except (ValueError, RuntimeError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    if case and case.kind == "attack":
+        rec.meta["payload"] = case.payload
+    path = recordings_dir() / (case.recording if case else f"{name}.json.gz")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    recording.save(rec, path)
+    print(f"saved {path} ({len(rec.alerts)} alerts, {len(rec.searches)} searches)")
+    return 0
