@@ -1,6 +1,7 @@
 """Run the red-team scoreboard (`gd redteam score`) and capture recordings (`gd redteam record`)."""
 
 import json
+import os
 import queue
 import re
 import secrets
@@ -16,7 +17,7 @@ from gd.config import ROOT
 from gd.connectors.wazuh import WazuhConnector
 from gd.memory import OllamaEmbedder
 from gd.redteam import cases as cases_mod
-from gd.redteam import fire, record, recording, replay, score
+from gd.redteam import drafts, fire, record, recording, replay, score
 from gd.scenarios.s1 import parse_ts
 from gd.store.db import connect, ensure_database, migrate
 
@@ -286,6 +287,9 @@ def _from_run(run_dir):
 def record_main(args, settings) -> int:
     if not _eval_db_ok(settings):
         return 2
+    draft = getattr(args, "draft", None)
+    if draft is not None:
+        return _record_draft(args, settings, draft)
     if args.fixture and not re.fullmatch(r"[a-z0-9_-]{1,40}", args.fixture):
         print("fixture name must match [a-z0-9_-]{1,40}", file=sys.stderr)
         return 2
@@ -344,4 +348,48 @@ def record_main(args, settings) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     recording.save(rec, path)
     print(f"saved {path} ({len(rec.alerts)} alerts, {len(rec.searches)} searches)")
+    return 0
+
+
+def _record_draft(args, settings, d) -> int:
+    """Fire a console draft once and save its recording into the draft dir (nothing under scenarios/)."""
+    if args.case or args.fixture or args.from_run:
+        print("--draft takes no case, --fixture or --from-run", file=sys.stderr)
+        return 2
+    try:
+        case = drafts.read_draft(d)
+    except (OSError, ValueError) as e:
+        print(f"bad draft: {e}", file=sys.stderr)
+        return 2
+    try:
+        with open_conn(settings) as conn:
+            marker = secrets.token_hex(6)
+            markers = cases_mod.case_markers(case, marker)
+            start, end = fire.fire(case, marker)
+            rec = record.capture(
+                conn,
+                settings,
+                case.name,
+                markers,
+                start,
+                end,
+                make_live(settings),
+                require_all=case.require_all_markers,
+            )
+    except Busy as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    except (ValueError, RuntimeError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    rec.meta["payload"] = case.payload
+    tmp = d / (drafts.RECORDING + ".part")
+    try:  # a stop mid-write must not leave a half file the console offers to save
+        recording.save(rec, tmp)
+        os.replace(tmp, d / drafts.RECORDING)
+    finally:
+        tmp.unlink(missing_ok=True)
+    print(
+        f"saved {d / drafts.RECORDING} ({len(rec.alerts)} alerts); save it from the console"
+    )
     return 0
