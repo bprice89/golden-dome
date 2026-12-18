@@ -24,6 +24,8 @@ class Settings(BaseModel):
     executor_url: str = "http://127.0.0.1:8902"  # VM executor, Lima-forwarded; its key is not a setting
     executor_timeout_s: float = 60  # executor waits <=5 s for its lock, then <=4 docker calls of ~10 s each
     ollama_num_ctx: int = 16384     # explicit: the runtime default may silently truncate the prompt
+    ollama_num_predict: int = Field(2048, gt=0)  # answer cap; largest seen ~950 tokens, a rambling payload can't hang an agent
+    ollama_timeout_s: float = Field(300, gt=0)   # a capped answer at 4-way parallel stays well under this
     max_prompt_chars: int = 16000   # escape-heavy text measured ~0.78 tokens/char on qwen3:8b
     initial_lookback_s: int = 3600  # first poll on an empty store
     sensor_agents: list[str]

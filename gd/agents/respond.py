@@ -108,5 +108,5 @@ def respond_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, setting
 
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):
-    llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx)
+    llm = llm or OllamaLLM.from_settings(settings)
     return lambda conn, job: respond_case(conn, job.case_id, llm, settings, job_id=job.id)

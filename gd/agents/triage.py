@@ -176,6 +176,6 @@ def _enqueue_investigate(conn: psycopg.Connection, case_id: int, settings: Setti
 
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):
-    llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx)
+    llm = llm or OllamaLLM.from_settings(settings)
     embedder = memory.OllamaEmbedder(settings.ollama_url, settings.ollama_embed_model)
     return lambda conn, job: triage_case(conn, job.case_id, llm, settings, job_id=job.id, embedder=embedder)
