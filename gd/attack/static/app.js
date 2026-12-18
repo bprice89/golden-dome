@@ -11,7 +11,8 @@ function el(tag, attrs, ...kids) {
 const pad = (x) => String(x).padStart(2, "0");
 const hhmmss = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 
-const state = { scenarios: [], sel: null, armed: false, status: null };
+const INJECT = "INJECT";
+const state = { scenarios: [], sel: null, armed: false, status: null, redteam: null };
 
 async function api(method, url, body) {
   // Custom header + same-origin Origin: the server refuses launches from any other page.
@@ -25,18 +26,65 @@ async function api(method, url, body) {
 }
 
 function renderScenarios() {
-  $("scenarios").replaceChildren(...state.scenarios.map((s) => {
+  const cards = state.scenarios.map((s) => {
     const card = el("div", { class: `card${s.id === state.sel ? " sel" : ""}`, tabindex: 0, role: "button" },
       el("b", {}, s.id), el("div", { class: "t" }, s.title),
       el("div", { class: "k" }, `${s.steps.length} steps · ${[...new Set(s.steps.map((x) => x.technique))].join(" ")}`));
     card.addEventListener("click", () => { state.sel = s.id; disarm(); render(); });
     return card;
-  }));
+  });
+  if (state.redteam) {
+    const card = el("div", { class: `card inj${state.sel === INJECT ? " sel" : ""}`, tabindex: 0, role: "button" },
+      el("b", {}, INJECT), el("div", { class: "t" }, "Prompt injection: your own payload against the SOC agents"),
+      el("div", { class: "k" }, `${state.redteam.examples.length} built-in examples · M7`));
+    card.addEventListener("click", () => { state.sel = INJECT; disarm(); render(); });
+    cards.push(card);
+  }
+  $("scenarios").replaceChildren(...cards);
+}
+
+// Built once: render() runs every second and must not reset what the user is typing.
+function setupInject(rt) {
+  $("carrier").replaceChildren(...rt.carriers.map((c) => el("option", { value: c }, c)));
+  $("agoal").replaceChildren(...Object.entries(rt.goals).map(([k, v]) => el("option", { value: k }, v)));
+  $("ex").append(...rt.examples.map((x, i) => el("option", { value: i }, `${x.name} (${x.technique || x.carrier})`)));
+  $("ex").addEventListener("change", () => {
+    const x = rt.examples[$("ex").value];
+    $("ex-explain").textContent = x ? x.explain : "";
+    if (x) { $("carrier").value = x.carrier; $("payload").value = x.payload; }
+    render();
+  });
+  $("payload").addEventListener("input", render);
+  $("agoal").addEventListener("change", render);
+  $("asave").addEventListener("click", async () => {
+    const st = state.status || {};
+    const body = { draft: st.draft, name: $("aname").value.trim(), goal: $("agoal").value };
+    if (body.goal === "respond_target") body.target = $("atarget").value.trim();
+    try {
+      const r = await api("POST", "/api/inject/save", body);
+      say(`Saved ${r.saved}. Run make redteam CASE=${r.saved} to score it.`, "ok");
+    } catch (e) { say(e.message, "bad"); }
+  });
+}
+
+function renderInject(st, running) {
+  const inj = state.sel === INJECT;
+  $("inject").hidden = !inj;
+  $("chain").hidden = inj;
+  $("hold").closest("label").hidden = inj;
+  if (!inj) return;
+  $("chain-title").textContent = "Inject a custom payload";
+  const n = [...$("payload").value].length;  // code points, as the server counts
+  $("plen").textContent = `${n}/512`;
+  for (const id of ["ex", "carrier", "payload"]) $(id).disabled = running;
+  $("save").hidden = !(st.scenario === INJECT && st.draft_ready);
+  $("atarget").hidden = $("agoal").value !== "respond_target";
 }
 
 function render() {
   renderScenarios();
-  const sc = state.scenarios.find((s) => s.id === state.sel);
+  const inj = state.sel === INJECT;
+  const sc = inj ? { id: INJECT, title: "", steps: [] } : state.scenarios.find((s) => s.id === state.sel);
   const st = state.status || {};
   const mine = sc && st.scenario === sc.id;
   const done = new Set(mine ? (st.steps || []).map((x) => x.name) : []);
@@ -54,13 +102,17 @@ function render() {
       c ? el("div", { class: "cmd" }, el("span", { class: "to" }, `kali → ${c.target}`), el("code", {}, c.command)) : null);
   }));
   const running = !!st.running;
-  $("arm").disabled = !sc || running;
+  renderInject(st, running);
+  const plen = [...$("payload").value].length;
+  const ready = sc && (!inj || ($("payload").value.trim() !== "" && plen <= 512));
+  $("arm").disabled = !ready || running;
   $("arm").classList.toggle("on", state.armed);
-  $("fire").disabled = !sc || running || !state.armed;
+  $("fire").disabled = !ready || running || !state.armed;
   $("stop").disabled = !running;
   $("hold").disabled = running;
   $("resume").hidden = !(mine && st.held);
-  if (running) $("run-meta").textContent = `RUNNING ${st.scenario} · started ${st.started} UTC · ${done.size}/${sc ? sc.steps.length : "?"} steps`;
+  if (running && st.scenario === INJECT) $("run-meta").textContent = `RUNNING ${INJECT} · firing then recording (a few minutes)`;
+  else if (running) $("run-meta").textContent = `RUNNING ${st.scenario} · started ${st.started} UTC · ${done.size}/${sc ? sc.steps.length : "?"} steps`;
   else if (st.scenario) $("run-meta").textContent = `last: ${st.scenario} ${st.stopped ? "stopped" : st.exit_code === 0 ? "completed" : `failed (exit ${st.exit_code})`}`;
   else $("run-meta").textContent = "idle";
   const log = $("log"), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
@@ -92,6 +144,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("fire").addEventListener("click", async () => {
     const id = state.sel;
     disarm();
+    if (id === INJECT) {
+      try {
+        await api("POST", "/api/inject", { carrier: $("carrier").value, payload: $("payload").value });
+        say("Injected. Watch mission control; SAVE appears once the recording is in.", "ok");
+      } catch (e) { say(e.message, "bad"); }
+      render();
+      return;
+    }
     const sc = state.scenarios.find((s) => s.id === id);
     const hold = $("hold").checked && sc && sc.steps.length ? { hold_after: sc.steps[0].name } : undefined;
     try {
@@ -109,6 +169,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("stop").addEventListener("click", async () => {
     try { await api("POST", "/api/stop"); say("Stop sent.", "ok"); } catch (e) { say(e.message, "bad"); }
   });
+  try {
+    state.redteam = await api("GET", "/api/redteam");
+    setupInject(state.redteam);
+  } catch (e) {
+    say(`Could not load inject panel: ${e.message}`, "bad");
+  }
   try {
     state.scenarios = await api("GET", "/api/scenarios");
     state.sel = state.scenarios.length ? state.scenarios[0].id : null;

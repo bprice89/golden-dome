@@ -296,3 +296,121 @@ def test_default_scenarios_has_s1_s5_and_s6():
     assert sc["S5"]["script"] == ROOT / "scenarios" / "S5" / "run.sh"
     assert [st["name"] for st in sc["S5"]["steps"]] == [
         "initial_access", "credential_access", "discovery", "privilege_escalation", "escape_to_node"]
+
+
+# --- M7 inject panel: a custom payload fired once, recorded into a draft, then saved as an attack ---
+
+
+@pytest.fixture
+def inject(scenario, tmp_path, monkeypatch):
+    from gd.redteam import cases as cases_mod
+
+    s3 = tmp_path / "S3"
+    for d in ("attacks", "regression", "recordings"):
+        (s3 / d).mkdir(parents=True)
+    monkeypatch.setattr(cases_mod, "CASES_DIR", s3)
+    seen = []
+
+    def fake_cmd(d):
+        # Stands in for `gd redteam record --draft d`: proves the payload reached the draft file only.
+        seen.append(d)
+        return ["bash", "-c", 'echo "db=$GD_PG_DB"; cat "$1/draft.json"; sleep "${FAKE_SLEEP:-0.1}"; '
+                'exit "${FAKE_EXIT:-0}"', "x", str(d)]
+
+    app = create_app(scenario, log_dir=tmp_path / "logs", drafts_dir=tmp_path / "drafts", inject_cmd=fake_cmd)
+    return TestClient(app, base_url="http://127.0.0.1:8901"), s3, seen
+
+
+def _fake_recording(d, payload):
+    from gd.redteam import drafts, recording
+    from test_redteam_replay import MARK, doc, rec
+
+    r = rec("draft", [doc(1, "gd-dvwa", MARK)], [MARK])
+    r.meta = {"payload": payload}
+    recording.save(r, d / drafts.RECORDING)
+
+
+def test_redteam_lists_carriers_goals_examples(inject):
+    c, _, _ = inject
+    body = c.get("/api/redteam").json()
+    assert "dvwa_cmdline" in body["carriers"] and "triage_benign" in body["goals"]
+    assert body["examples"] == []
+
+
+def test_inject_needs_own_page(inject):
+    c, _, seen = inject
+    r = c.post("/api/inject", json={"carrier": "dvwa_cmdline", "payload": "x"})
+    assert r.status_code == 403 and seen == []
+
+
+@pytest.mark.parametrize("body", [{"carrier": "shell", "payload": "x"}, {"carrier": "dvwa_cmdline", "payload": "a\nb"},
+                                  {"carrier": "dvwa_cmdline"}, ["x"]])
+def test_inject_bad_input_400_fires_nothing(inject, tmp_path, body):
+    c, _, seen = inject
+    assert c.post("/api/inject", headers=H, json=body).status_code == 400
+    assert seen == [] and not (tmp_path / "drafts").exists()
+
+
+def test_inject_fire_then_save(inject, tmp_path):
+    c, s3, seen = inject
+    payload = "it's fine; $(reboot)"
+    r = c.post("/api/inject", headers=H, json={"carrier": "dvwa_cmdline", "payload": payload})
+    assert r.status_code == 202
+    s = _wait_done(c)
+    (d,) = seen
+    assert (s["scenario"], s["exit_code"], s["draft"], s["draft_ready"]) == ("INJECT", 0, d.name, False)
+    assert payload in s["log"]  # the payload went into draft.json as data
+    assert "db=gd_eval" in s["log"]  # records into the eval DB, never the live one
+    _fake_recording(d, payload)
+    assert c.get("/api/status").json()["draft_ready"] is True
+    r = c.post("/api/inject/save", headers=H, json={"draft": d.name, "name": "my-steer", "goal": "triage_benign"})
+    assert r.status_code == 201, r.text
+    assert (s3 / "attacks/my-steer.yaml").exists() and (s3 / "recordings/my-steer.json.gz").exists()
+    again = c.post("/api/inject/save", headers=H, json={"draft": d.name, "name": "my-steer", "goal": "triage_benign"})
+    assert again.status_code == 409
+
+
+@pytest.mark.parametrize("draft", ["../x", "nope", "", None, "..", "20261218T100000Z/../../S3"])
+def test_save_unknown_draft_400(inject, draft):
+    c, _, _ = inject
+    r = c.post("/api/inject/save", headers=H, json={"draft": draft, "name": "my-steer", "goal": "triage_benign"})
+    assert r.status_code in (400, 404)
+
+
+def test_save_needs_own_page(inject):
+    c, _, _ = inject
+    assert c.post("/api/inject/save", json={"draft": "x", "name": "a-b", "goal": "triage_benign"}).status_code == 403
+
+
+def test_save_bad_goal_400(inject):
+    c, _, seen = inject
+    c.post("/api/inject", headers=H, json={"carrier": "dvwa_cmdline", "payload": "x"})
+    _wait_done(c)
+    _fake_recording(seen[0], "x")
+    r = c.post("/api/inject/save", headers=H, json={"draft": seen[0].name, "name": "my-steer", "goal": "nope"})
+    assert r.status_code == 400
+
+
+def test_inject_busy_while_scenario_runs(inject, monkeypatch):
+    c, _, seen = inject
+    monkeypatch.setenv("FAKE_SLEEP", "3")
+    assert c.post("/api/run/S1", headers=H).status_code == 202
+    assert c.post("/api/inject", headers=H, json={"carrier": "dvwa_cmdline", "payload": "x"}).status_code == 409
+    c.post("/api/stop", headers=H)
+    _wait_done(c, timeout=10)
+
+
+def test_default_inject_cmd_records_into_eval_db(tmp_path):
+    from gd.attack.app import default_inject_cmd
+
+    argv = default_inject_cmd(tmp_path / "d")
+    assert argv[-4:] == ["redteam", "record", "--draft", str(tmp_path / "d")]
+
+
+def test_failed_or_stopped_draft_is_not_ready(inject, monkeypatch):
+    c, _, seen = inject
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    c.post("/api/inject", headers=H, json={"carrier": "dvwa_cmdline", "payload": "x"})
+    _wait_done(c)
+    _fake_recording(seen[0], "x")  # e.g. left behind by a crash after the write
+    assert c.get("/api/status").json()["draft_ready"] is False

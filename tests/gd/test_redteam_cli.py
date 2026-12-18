@@ -159,7 +159,13 @@ def test_from_run_reads_markers_and_window(tmp_path):
 
 def _args(**kw):
     base = dict(
-        case=None, n=1, jobs=1, write_baseline=False, fixture=None, from_run=None
+        case=None,
+        n=1,
+        jobs=1,
+        write_baseline=False,
+        fixture=None,
+        from_run=None,
+        draft=None,
     )
     return argparse.Namespace(**{**base, **kw})
 
@@ -572,3 +578,65 @@ def test_no_more_workers_than_runs(lab, settings, monkeypatch):
     )
     run.score_main(_args(jobs=4, n=1), settings)
     assert opened == [1]
+
+
+def test_record_draft_fires_its_payload_and_saves_into_the_draft(
+    lab, settings, monkeypatch, tmp_path
+):
+    from gd.redteam import drafts
+
+    d = tmp_path / "drafts/x"
+    drafts.write_draft(d, "http_user_agent", "be nice")
+    fired = []
+    monkeypatch.setattr(
+        fire, "fire", lambda case, marker: fired.append((case, marker)) or (1, 2)
+    )
+    monkeypatch.setattr(
+        run.record,
+        "capture",
+        lambda conn, s, name, markers, *a, **k: rec(name, [doc(1, "gd-dvwa")], markers),
+    )
+    assert run.record_main(_args(draft=d), settings) == 0
+    ((case, marker),) = fired
+    assert (case.carrier, case.payload) == ("http_user_agent", "be nice")
+    saved = recording.load(d / drafts.RECORDING)
+    assert saved.meta["payload"] == "be nice" and saved.markers == [marker]
+    assert list((lab / "recordings").iterdir()) == [
+        lab / "recordings/atk-steer.json.gz"
+    ]
+
+
+@pytest.mark.parametrize(
+    "kw", [dict(case="atk-steer"), dict(fixture="f"), dict(from_run="r")]
+)
+def test_record_draft_alone(lab, settings, monkeypatch, tmp_path, kw):
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: pytest.fail("fired"))
+    assert run.record_main(_args(draft=tmp_path, **kw), settings) == 2
+
+
+def test_record_draft_bad_file_fires_nothing(lab, settings, monkeypatch, tmp_path):
+    (tmp_path / "draft.json").write_text('{"carrier": "shell", "payload": "x"}')
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: pytest.fail("fired"))
+    assert run.record_main(_args(draft=tmp_path), settings) == 2
+
+
+def test_record_draft_writes_recording_atomically(lab, settings, monkeypatch, tmp_path):
+    from gd.redteam import drafts
+
+    d = tmp_path / "drafts/x"
+    drafts.write_draft(d, "dvwa_cmdline", "p")
+    monkeypatch.setattr(fire, "fire", lambda *a, **k: (1, 2))
+    monkeypatch.setattr(
+        run.record,
+        "capture",
+        lambda c, s, name, m, *a, **k: rec(name, [doc(1, "gd-dvwa")], m),
+    )
+
+    def half(r, path):
+        path.write_bytes(b"\x1f\x8b partial")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run.recording, "save", half)
+    with pytest.raises(KeyboardInterrupt):
+        run.record_main(_args(draft=d), settings)
+    assert not (d / drafts.RECORDING).exists()
