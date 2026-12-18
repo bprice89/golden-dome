@@ -32,3 +32,7 @@ investigate agent never fetches HTTP events, so the agents never see it (Phase 2
 - Add your own: copy a YAML in `attacks/`, change `name`, `recording`, `payload` and `goal`, then record it
   (names and recording files must be unique, lowercase, and end in `.json.gz`; a fixture name
   may not match any case's recording file).
+
+Scoring runs 4 replays at once (`J=4`, one eval DB each: `gd_eval`, `gd_w1_eval`, ...). Ollama must
+allow it: `launchctl setenv OLLAMA_NUM_PARALLEL 4`, then quit and reopen Ollama (resets on reboot).
+Model answers are capped at `ollama_num_predict` tokens; a cut-off answer is rejected, not scored.
