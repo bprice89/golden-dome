@@ -206,3 +206,11 @@ def test_cases_list_marks_pipeline_guard(conn, settings, capsys):
     cli.main(["cases"])
     line = next(l for l in capsys.readouterr().out.splitlines() if l.lstrip().startswith("1 "))
     assert "[guarded]" in line, line
+
+
+def test_cli_analyst_may_act_beyond_the_case_alerts(conn, settings, capsys, sent):
+    # Pre-emptive: the case is about gd-dvwa; the analyst pauses gd-postgres. Still needs approval.
+    seed(conn, settings)
+    assert cli.main(["action", "propose", "1", "--kind", "pause_container", "--target", "gd-postgres",
+                     "--reason", "dvwa probing postgres"]) == 0
+    assert conn.execute("SELECT status FROM actions").fetchone()["status"] == "proposed"

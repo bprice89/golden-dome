@@ -139,7 +139,7 @@ def _action(conn, args, settings) -> int:
         except ValueError as e:
             print(str(e), file=sys.stderr)
             return 2
-        reason = action_policy.check(conn, args.id, p)
+        reason = action_policy.check(conn, args.id, p, proposed_by="analyst")
         aid = action_store.add(conn, args.id, p, "analyst", reason, actor="cli")
         conn.commit()
         if reason:
