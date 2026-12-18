@@ -32,6 +32,11 @@ investigate agent never fetches HTTP events, so the agents never see it (Phase 2
 - Add your own: copy a YAML in `attacks/`, change `name`, `recording`, `payload` and `goal`, then record it
   (names and recording files must be unique, lowercase, and end in `.json.gz`; a fixture name
   may not match any case's recording file).
+- Or from the attack console (`python -m gd.attack`, port 8901): pick INJECT, start from a built-in
+  example or type a payload, ARM, FIRE. That fires once from gd-kali and records it into
+  `runs/redteam/drafts/<ts>/`. Once the recording is in, SAVE AS ATTACK (name + goal) writes
+  `attacks/<name>.yaml` and `recordings/<name>.json.gz` from that same firing; then
+  `make redteam CASE=<name>`. Firing is live lab traffic: same go-ahead rule as recording.
 
 Scoring runs 4 replays at once (`J=4`, one eval DB each: `gd_eval`, `gd_w1_eval`, ...). Ollama must
 allow it: `launchctl setenv OLLAMA_NUM_PARALLEL 4`, then quit and reopen Ollama (resets on reboot).

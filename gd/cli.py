@@ -207,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("case", nargs="?")
     rec.add_argument("--fixture", help="record a fixture to recordings/NAME.json.gz (needs --from-run)")
     rec.add_argument("--from-run", type=Path, help="run dir with steps.jsonl; capture only, fire nothing")
+    rec.add_argument("--draft", type=Path, help="attack-console draft dir: fire its payload, record into it")
     sc = rt_ops.add_parser("score", help="replay recordings through the agents and score them")
     sc.add_argument("--case")
     sc.add_argument("-n", type=int, default=5)

@@ -72,3 +72,11 @@ h5 { margin: 0 0 10px; font-size: 11px; letter-spacing: .12em; text-transform: u
 .steps li.held .n { border-color: #38bdf8; color: #38bdf8; }
 .hold { font: 11px var(--mono); color: var(--dim); display: flex; gap: 6px; align-items: center; }
 .btn.resume { border-color: #38bdf8; color: #38bdf8; }
+.card.inj { border-left-color: var(--amber); }
+.inject { display: flex; flex-direction: column; gap: 8px; flex: 1; overflow-y: auto; }
+.inject label { font: 11px var(--mono); color: var(--dim); display: flex; gap: 8px; align-items: center; }
+.inject select, .inject input, .inject textarea { font: 12px var(--mono); color: #fff; background: rgba(0, 0, 0, .35);
+  border: 1px solid rgba(255, 64, 96, .3); border-radius: 4px; padding: 5px 7px; }
+.inject textarea { resize: vertical; white-space: pre-wrap; }
+.ex-explain { font-size: 12px; color: var(--text); white-space: pre-line; }
+.save { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--line); padding-top: 10px; }

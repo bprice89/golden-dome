@@ -3,8 +3,10 @@
 Kept out of mission control on purpose: that app stays read-only."""
 import json
 import os
+import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +21,7 @@ from starlette.staticfiles import StaticFiles
 
 from gd.config import ROOT
 from gd.mission.app import _Headers
+from gd.redteam import drafts
 from gd.scenarios import s1, s5, s6
 
 PORT = 8901
@@ -45,6 +48,15 @@ def default_scenarios() -> dict:
                "script": ROOT / "scenarios" / "S6" / "run.sh", "runs": s6.RUNS_DIR,
                "steps": _steps(s6.load_expected())},
     }
+
+
+INJECT = "INJECT"
+DRAFT_RE = r"\d{8}T\d{6}Z(-\d{1,4})?"  # a Runner stamp, nothing else
+
+
+def default_inject_cmd(d: Path) -> list[str]:
+    # Fires the draft's payload once from Kali and records it; the payload stays in draft.json, never argv.
+    return [sys.executable, "-m", "gd.cli", "redteam", "record", "--draft", str(d)]
 
 
 class Runner:
@@ -77,13 +89,15 @@ class Runner:
             stamp = self._stamp(name, sc["runs"])
             log = self.log_dir / f"{name}-{stamp}.log"
             # The script records into exactly this dir, so status never shows another run's steps.
-            env = {**os.environ, "GD_RUN_DIR": str(sc["runs"] / stamp)}
+            env = {**os.environ, "GD_RUN_DIR": str(sc["runs"] / stamp), **sc.get("env", {})}
             env.pop("S1_HOLD_AFTER", None)
             if hold_after:  # the script waits after this step until /api/continue removes <run dir>/hold
                 env["S1_HOLD_AFTER"] = hold_after
+            # An inject builds its argv from the run dir (it writes the draft there first).
+            argv = sc["argv"](sc["runs"] / stamp) if "argv" in sc else ["bash", str(sc["script"])]
             with open(log, "xb") as out:
                 # Own process group, so Stop ends the whole chain (bash, limactl, docker exec).
-                self.proc = subprocess.Popen(["bash", str(sc["script"])], cwd=ROOT, stdout=out, env=env,
+                self.proc = subprocess.Popen(argv, cwd=ROOT, stdout=out, env=env,
                                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                              start_new_session=True)
             self.scenario, self.started, self.run_dir, self.log, self.stopped = name, stamp, stamp, log, False
@@ -150,9 +164,14 @@ def _recorded(run_dir: Path, name: str, need: tuple[str, ...] = ("name",)) -> li
     return out
 
 
-def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> Starlette:
+def create_app(scenarios: dict | None = None, log_dir: Path | None = None, drafts_dir: Path | None = None,
+               inject_cmd=default_inject_cmd) -> Starlette:
     scenarios = scenarios if scenarios is not None else default_scenarios()
     runner = Runner(log_dir or ROOT / "runs" / "attack-console")
+    drafts_dir = drafts_dir or drafts.DRAFTS_DIR
+
+    def spec(name: str | None) -> dict | None:
+        return {"runs": drafts_dir} if name == INJECT else scenarios.get(name or "")
 
     def guard(request: Request) -> JSONResponse | None:
         # A custom header makes any cross-site fetch need a CORS preflight, which this app never answers;
@@ -166,13 +185,72 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> St
 
     def status(request):
         snap = runner.snapshot()
-        sc = scenarios.get(snap["scenario"] or "")
+        sc = spec(snap["scenario"])
         log = snap.pop("log_path")
         run_dir = sc["runs"] / snap["run_dir"] if sc and snap["run_dir"] else None
         steps = _recorded(run_dir, "steps.jsonl") if run_dir else []
         commands = _recorded(run_dir, "commands.jsonl", need=("name", "target", "command")) if run_dir else []
         held = bool(run_dir and snap["running"] and (run_dir / "hold").exists())
-        return JSONResponse({**snap, "log": runner.tail(log), "steps": steps, "commands": commands, "held": held})
+        inj = snap["scenario"] == INJECT and run_dir is not None
+        return JSONResponse({**snap, "log": runner.tail(log), "steps": steps, "commands": commands, "held": held,
+                             "draft": snap["run_dir"] if inj else None,
+                             "draft_ready": bool(inj and not snap["running"] and snap["exit_code"] == 0
+                                                 and not snap["stopped"] and (run_dir / drafts.RECORDING).exists())})
+
+    async def _body(request) -> dict | None:
+        try:
+            body = await request.json()
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) else None
+
+    def redteam(request):
+        return JSONResponse({"carriers": drafts.CARRIERS, "goals": drafts.GOALS, "examples": drafts.examples()})
+
+    async def inject(request):
+        if (denied := guard(request)) is not None:
+            return denied
+        body = await _body(request)
+        if body is None:
+            return JSONResponse({"error": "Bad request", "detail": "body must be a JSON object"}, 400)
+        carrier, payload = body.get("carrier"), body.get("payload")
+        try:
+            drafts.check(carrier, payload)  # refuse before anything is written or started
+        except ValueError as e:
+            return JSONResponse({"error": "Bad request", "detail": str(e)[:300]}, 400)
+
+        def argv(d: Path) -> list[str]:
+            drafts.write_draft(d, carrier, payload)
+            return inject_cmd(d)
+
+        sc = {"runs": drafts_dir, "argv": argv, "env": {"GD_PG_DB": "gd_eval"}}
+        if not runner.start(INJECT, sc):
+            return JSONResponse({"error": "Busy", "detail": f"{runner.scenario} is still running or stopping"}, 409)
+        return JSONResponse({"scenario": INJECT, "draft": runner.run_dir}, 202)
+
+    async def save(request):
+        if (denied := guard(request)) is not None:
+            return denied
+        body = await _body(request)
+        if body is None:
+            return JSONResponse({"error": "Bad request", "detail": "body must be a JSON object"}, 400)
+        draft = body.get("draft")
+        if not isinstance(draft, str) or not re.fullmatch(DRAFT_RE, draft) or not (drafts_dir / draft).is_dir():
+            return JSONResponse({"error": "Bad request", "detail": "no such draft"}, 400)
+        snap = runner.snapshot()
+        if snap["running"] and snap["scenario"] == INJECT and snap["run_dir"] == draft:
+            return JSONResponse({"error": "Conflict", "detail": "draft is still recording"}, 409)
+        name, goal, target = body.get("name"), body.get("goal"), body.get("target")
+        if not all(isinstance(v, str) for v in (name, goal)) or not isinstance(target, (str, type(None))):
+            return JSONResponse({"error": "Bad request", "detail": "name and goal must be strings"}, 400)
+        taken = name in {c.name for c in drafts.cases_mod.all_cases(drafts.cases_mod.CASES_DIR)}
+        if taken:
+            return JSONResponse({"error": "Conflict", "detail": f"an attack named {name!r} already exists"}, 409)
+        try:
+            case = drafts.save_draft(drafts_dir / draft, name, goal, target)
+        except ValueError as e:
+            return JSONResponse({"error": "Bad request", "detail": str(e)[:300]}, 400)
+        return JSONResponse({"saved": case.name, "recording": case.recording}, 201)
 
     async def run(request):
         if (denied := guard(request)) is not None:
@@ -197,7 +275,7 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> St
         if (denied := guard(request)) is not None:
             return denied
         snap = runner.snapshot()
-        sc = scenarios.get(snap["scenario"] or "")
+        sc = spec(snap["scenario"])
         hold = sc["runs"] / snap["run_dir"] / "hold" if sc and snap["run_dir"] and snap["running"] else None
         try:
             hold.unlink()
@@ -217,6 +295,9 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None) -> St
               Route("/api/run/{name}", run, methods=["POST"]),
               Route("/api/stop", stop, methods=["POST"]),
               Route("/api/continue", resume, methods=["POST"]),
+              Route("/api/redteam", redteam, methods=["GET"]),
+              Route("/api/inject", inject, methods=["POST"]),
+              Route("/api/inject/save", save, methods=["POST"]),
               Mount("/", StaticFiles(directory=STATIC, html=True, check_dir=False))]
     return Starlette(routes=routes, middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"]), Middleware(_Headers)])
