@@ -26,8 +26,27 @@ def _lab_ip_problem(ip: str | None) -> str | None:
     return f"{ip} is outside the lab subnets"
 
 
-def check(conn: psycopg.Connection, case_id: int, p: Proposal) -> str | None:
-    """None if the proposal may be offered for approval, else why not. Exact matches only, no cleanup."""
+def _ungrounded(conn: psycopg.Connection, case_id: int, p: Proposal) -> str | None:
+    """An agent may only act on assets this case's alerts are from or about, by structured field.
+    Names or IPs that only appear in alert text (attacker-controlled) never count."""
+    # container: Falco runtime name; observer: Wazuh agent name; host: the gd-hosts log dir. None is free text.
+    if not conn.execute(
+            "SELECT 1 FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
+            "AND %s IN (a.finding->>'container', a.finding->>'observer', a.finding->>'host') LIMIT 1",
+            (case_id, p.target)).fetchone():
+        return f"{p.target} was not seen as a container, observer or host in this case's alerts"
+    # block_ip acts on the ip alone (the executor ignores target for it).
+    if p.kind == "block_ip" and not conn.execute(
+            "SELECT 1 FROM alerts a JOIN case_alerts ca ON ca.alert_id = a.id WHERE ca.case_id = %s "
+            "AND %s IN (a.finding->>'src_ip', a.finding->>'dst_ip', a.finding->>'observer_ip') LIMIT 1",
+            (case_id, p.ip)).fetchone():
+        return f"{p.ip} was not seen as a source, destination or observer ip in this case's alerts"
+    return None
+
+
+def check(conn: psycopg.Connection, case_id: int, p: Proposal, proposed_by: str = "agent") -> str | None:
+    """None if the proposal may be offered for approval, else why not. Exact matches only, no cleanup.
+    Agent proposals must also be grounded in the case's structured alert fields (see _ungrounded)."""
     if p.target not in LAB_CONTAINERS:
         return f"{p.target!r} is not a lab container"
     if p.ip is not None and p.kind != "block_ip":
@@ -35,6 +54,8 @@ def check(conn: psycopg.Connection, case_id: int, p: Proposal) -> str | None:
     if p.pid is not None and p.kind != "kill_process":
         return f"{p.kind} takes no pid"
     if p.kind == "block_ip" and (why := _lab_ip_problem(p.ip)):
+        return why
+    if proposed_by == "agent" and (why := _ungrounded(conn, case_id, p)):
         return why
     if p.kind == "kill_process":
         if p.pid is None or p.pid <= 1:
