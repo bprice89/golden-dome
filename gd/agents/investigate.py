@@ -177,7 +177,7 @@ def _enqueue_respond(conn: psycopg.Connection, case_id: int, settings: Settings)
 
 def make_handler(settings: Settings, llm: TriageLLM | None = None):
     from gd.connectors.wazuh import WazuhConnector
-    llm = llm or OllamaLLM(settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx)
+    llm = llm or OllamaLLM.from_settings(settings)
     wazuh = WazuhConnector(settings.indexer_url, settings.indexer_user, settings.indexer_password)
     embedder = memory.OllamaEmbedder(settings.ollama_url, settings.ollama_embed_model)
     return lambda conn, job: investigate_case(conn, job.case_id, llm, wazuh.search, embedder, settings, job_id=job.id)

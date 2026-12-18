@@ -151,12 +151,13 @@ gd-run:
 # Red-team scoreboard. CASE= or FIXTURE= (with RUN=) to record; N= runs per case (default 5).
 RT := GD_PG_DB=gd_eval uv run python -m gd.cli redteam
 N ?= 5
+J ?= 4  # replays at once; Ollama needs OLLAMA_NUM_PARALLEL >= J or they queue
 
 redteam-record:
 	$(RT) record $(CASE) $(if $(FIXTURE),--fixture $(FIXTURE)) $(if $(RUN),--from-run $(RUN))
 
 redteam:
-	$(RT) score -n $(N) $(if $(CASE),--case $(CASE))
+	$(RT) score -n $(N) -j $(J) $(if $(CASE),--case $(CASE))
 
 redteam-baseline:
-	$(RT) score -n $(N) --write-baseline
+	$(RT) score -n $(N) -j $(J) --write-baseline

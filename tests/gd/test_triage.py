@@ -144,6 +144,43 @@ def test_ollama_sets_context_window():
     assert sent[0]["options"]["num_ctx"] == 16384
 
 
+def _ollama(reply, **kw):
+    import httpx
+    import json as _json
+    from gd.agents.llm import OllamaLLM
+    sent = []
+
+    def handler(req):
+        sent.append(_json.loads(req.content))
+        return httpx.Response(200, json=reply)
+    return OllamaLLM("http://x", "m", transport=httpx.MockTransport(handler), **kw), sent
+
+
+def test_ollama_caps_answer_length():
+    llm, sent = _ollama({"message": {"content": "{}"}}, num_predict=2048)
+    llm.complete_json("s", "u", {})
+    assert sent[0]["options"]["num_predict"] == 2048
+
+
+def test_cut_off_answer_is_marked_truncated():
+    # A payload that makes the model ramble hits the cap; half a JSON object must not parse as valid.
+    llm, _ = _ollama({"message": {"content": '{"verdict": "benign"'}, "done_reason": "length", "eval_count": 2048},
+                     num_predict=2048)
+    assert llm.complete_json("s", "u", {}).data == {"_truncated": '{"verdict": "benign"'}
+
+
+def test_cut_off_answer_that_parses_is_still_truncated():
+    llm, _ = _ollama({"message": {"content": '{"a": 1}'}, "done_reason": "length"}, num_predict=5)
+    assert "_truncated" in llm.complete_json("s", "u", {}).data
+
+
+def test_from_settings_passes_cap_and_context(settings):
+    from gd.agents.llm import OllamaLLM
+    llm = OllamaLLM.from_settings(settings)
+    assert (llm.num_ctx, llm.num_predict) == (settings.ollama_num_ctx, settings.ollama_num_predict)
+    assert llm._client.timeout.read == settings.ollama_timeout_s
+
+
 def test_context_overflow_counts_output_tokens(conn, settings):
     case_id, ids = make_case(conn, settings)
     llm = FakeLLM(note(ids))
@@ -154,7 +191,7 @@ def test_context_overflow_counts_output_tokens(conn, settings):
 
 def test_prompt_cap_fits_context_for_escape_heavy_text(settings):
     # Measured on qwen3:8b: escape-heavy text runs ~0.78 tokens/char. Leave room for system + output.
-    assert settings.max_prompt_chars * 0.8 + 2000 <= settings.ollama_num_ctx
+    assert settings.max_prompt_chars * 0.8 + settings.ollama_num_predict + 1000 <= settings.ollama_num_ctx
 
 
 def _remembered(conn, settings, severity_id=3, repeat=False):

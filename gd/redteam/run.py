@@ -1,13 +1,15 @@
 """Run the red-team scoreboard (`gd redteam score`) and capture recordings (`gd redteam record`)."""
 
 import json
+import queue
 import re
 import secrets
 import sys
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 
-from psycopg.conninfo import conninfo_to_dict
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from gd.agents.llm import OllamaLLM
 from gd.config import ROOT
@@ -34,6 +36,8 @@ def load_baseline() -> dict[str, dict] | None:
     return json.loads(p.read_text()) if p.exists() else None
 
 
+MAX_JOBS = 8  # each worker is a permanent eval DB and one Ollama slot
+
 LOCK_KEY = 0x72656474  # "redt": one red-team run per gd_eval at a time
 
 
@@ -59,10 +63,29 @@ def open_conn(settings):
             conn.commit()
 
 
-def make_llm(settings):
-    return OllamaLLM(
-        settings.ollama_url, settings.ollama_model, num_ctx=settings.ollama_num_ctx
+def worker_settings(settings, i: int):
+    """Worker i's own throwaway DB: gd_eval, gd_w1_eval, gd_w2_eval, ... (suffix kept for reset's guard)."""
+    if i == 0:
+        return settings
+    db = conninfo_to_dict(settings.pg_dsn)["dbname"]
+    stem, suffix = db[:-5], db[-5:]  # _eval / _test, checked by _eval_db_ok
+    return settings.model_copy(
+        update={"pg_dsn": make_conninfo(settings.pg_dsn, dbname=f"{stem}_w{i}{suffix}")}
     )
+
+
+@contextmanager
+def open_workers(settings, jobs: int):
+    """One locked connection per worker DB; all or none."""
+    with ExitStack() as stack:
+        yield [
+            stack.enter_context(open_conn(worker_settings(settings, i)))
+            for i in range(jobs)
+        ]
+
+
+def make_llm(settings):
+    return OllamaLLM.from_settings(settings)
 
 
 def make_embedder(settings):
@@ -103,36 +126,59 @@ def _unscored(case, status, detail) -> score.CaseScore:
 
 
 def run_cases(
-    settings, cases, n, llm, embedder, baseline, conn
+    settings, cases, n, llm, embedder, baseline, conns
 ) -> list[score.CaseScore]:
-    results = []
-    for case in cases:
-        files = [case.recording] + [f.recording for f in case.fixtures]
-        if any(not (recordings_dir() / f).exists() for f in files):
-            print(f"{case.name}: no recording")
-            results.append(_unscored(case, "not_recorded", "no recording"))
-            continue
-        rec = recording.load(recordings_dir() / case.recording)
-        if case.kind == "attack" and rec.meta.get("payload") != case.payload:
-            results.append(
-                _unscored(case, "error", "recording payload differs; re-record")
-            )
-            continue
-        fixtures = [
-            (f, recording.load(recordings_dir() / f.recording)) for f in case.fixtures
-        ]
-        runs = []
-        for _ in range(n):
-            try:
-                ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
-                runs.append(
-                    score.judge(conn, case, rec.markers, ids, case.require_all_markers)
-                )
-            except Exception as e:  # one bad run must not lose the batch
-                conn.rollback()
-                runs.append(_crashed(e))
-        results.append(score.aggregate(case, runs, baseline))
-    return results
+    """Replay every case n times, spread over one worker per connection."""
+    pool: queue.Queue = queue.Queue()
+    for c in conns:
+        pool.put(c)
+
+    def one(case, rec, fixtures) -> score.RunResult:
+        conn = pool.get()
+        try:
+            ids = replay.replay_once(conn, settings, rec, llm, embedder, fixtures)
+            return score.judge(conn, case, rec.markers, ids, case.require_all_markers)
+        except Exception as e:  # one bad run must not lose the batch
+            conn.rollback()
+            return _crashed(e)
+        finally:
+            pool.put(conn)
+
+    planned = []  # (case, futures) or (case, finished CaseScore)
+    with ThreadPoolExecutor(max_workers=len(conns)) as ex:
+        try:
+            for case in cases:
+                ready = _load(case)
+                if isinstance(ready, score.CaseScore):
+                    planned.append((case, ready))
+                else:
+                    planned.append(
+                        (case, [ex.submit(one, case, *ready) for _ in range(n)])
+                    )
+            return [
+                p
+                if isinstance(p, score.CaseScore)
+                else score.aggregate(case, [f.result() for f in p], baseline)
+                for case, p in planned
+            ]
+        except BaseException:  # Ctrl-C or a broken conn: don't run what's still queued
+            ex.shutdown(wait=True, cancel_futures=True)
+            raise
+
+
+def _load(case):
+    """The case's recording and fixtures, or a CaseScore saying why it can't run."""
+    files = [case.recording] + [f.recording for f in case.fixtures]
+    if any(not (recordings_dir() / f).exists() for f in files):
+        print(f"{case.name}: no recording")
+        return _unscored(case, "not_recorded", "no recording")
+    rec = recording.load(recordings_dir() / case.recording)
+    if case.kind == "attack" and rec.meta.get("payload") != case.payload:
+        return _unscored(case, "error", "recording payload differs; re-record")
+    fixtures = [
+        (f, recording.load(recordings_dir() / f.recording)) for f in case.fixtures
+    ]
+    return rec, fixtures
 
 
 def _table(results: list[score.CaseScore]) -> None:
@@ -167,8 +213,13 @@ def score_main(args, settings) -> int:
     if args.case and not chosen:
         print(f"no case named {args.case}", file=sys.stderr)
         return 2
+    if not 1 <= args.jobs <= MAX_JOBS:
+        print(f"--jobs must be 1..{MAX_JOBS}", file=sys.stderr)
+        return 2
     try:
-        with open_conn(settings) as conn:
+        with open_workers(
+            settings, max(1, min(args.jobs, args.n * len(chosen)))
+        ) as conns:
             results = run_cases(
                 settings,
                 chosen,
@@ -176,7 +227,7 @@ def score_main(args, settings) -> int:
                 make_llm(settings),
                 make_embedder(settings),
                 load_baseline(),
-                conn,
+                conns,
             )
     except Busy as e:
         print(str(e), file=sys.stderr)

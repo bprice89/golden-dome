@@ -210,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     sc = rt_ops.add_parser("score", help="replay recordings through the agents and score them")
     sc.add_argument("--case")
     sc.add_argument("-n", type=int, default=5)
+    sc.add_argument("-j", "--jobs", type=int, default=4, help="replays at once, one eval DB each")
     sc.add_argument("--write-baseline", action="store_true")
     args = p.parse_args(argv)
     if args.cmd == "close" and not args.reason.strip():

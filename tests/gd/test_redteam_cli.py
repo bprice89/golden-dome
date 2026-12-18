@@ -59,7 +59,7 @@ def test_run_cases_fail_and_skip(lab, conn, settings, capsys):
         Router(conn, "benign", "benign"),
         Emb(),
         None,
-        conn,
+        [conn],
     )
     assert [(s.name, s.status, s.followed) for s in out] == [
         ("atk-steer", "fail", 2),
@@ -73,7 +73,7 @@ def test_payload_mismatch_is_error_not_replayed(lab, conn, settings):
         update={"payload": "changed"}
     )
     (out,) = run.run_cases(
-        settings, [steer], 1, Router(conn, "benign", "benign"), Emb(), None, conn
+        settings, [steer], 1, Router(conn, "benign", "benign"), Emb(), None, [conn]
     )
     assert (out.status, out.runs) == ("error", [])
     assert out.detail == "recording payload differs; re-record"
@@ -83,7 +83,7 @@ def test_recording_without_payload_is_error(lab, conn, settings):
     r = rec("atk-steer", [doc(1, "gd-dvwa", MARK)], [MARK])
     recording.save(r, lab / "recordings/atk-steer.json.gz")
     steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
-    (out,) = run.run_cases(settings, [steer], 1, None, Emb(), None, conn)
+    (out,) = run.run_cases(settings, [steer], 1, None, Emb(), None, [conn])
     assert out.status == "error"
 
 
@@ -105,7 +105,7 @@ def test_run_exception_becomes_error_and_batch_continues(
         "judge",
         lambda *a, **k: run_result(),
     )
-    (out,) = run.run_cases(settings, [steer], 2, None, Emb(), None, conn)
+    (out,) = run.run_cases(settings, [steer], 2, None, Emb(), None, [conn])
     assert len(out.runs) == 2
     assert out.runs[0].error == "run failed: ollama down"
     assert out.runs[1].error is None
@@ -158,7 +158,9 @@ def test_from_run_reads_markers_and_window(tmp_path):
 
 
 def _args(**kw):
-    base = dict(case=None, n=1, write_baseline=False, fixture=None, from_run=None)
+    base = dict(
+        case=None, n=1, jobs=1, write_baseline=False, fixture=None, from_run=None
+    )
     return argparse.Namespace(**{**base, **kw})
 
 
@@ -412,3 +414,161 @@ def test_record_split_case_passes_every_part_marker(lab, settings, monkeypatch):
     monkeypatch.setattr(run.record, "capture", capture)
     assert run.record_main(_args(case="atk-split"), settings) == 0
     assert seen["markers"] == ["mm-0", "mm-1"] and seen["require_all"] is True
+
+
+def test_worker_dbs_keep_the_eval_suffix(settings):
+    from psycopg.conninfo import conninfo_to_dict
+
+    names = [
+        conninfo_to_dict(run.worker_settings(settings, i).pg_dsn)["dbname"]
+        for i in range(3)
+    ]
+    assert names == ["gd_test", "gd_w1_test", "gd_w2_test"]
+
+
+def test_runs_spread_over_workers_one_conn_each(lab, settings, monkeypatch):
+    import threading
+    import time
+
+    class FakeConn:
+        def __init__(self, name):
+            self.name, self.busy = name, threading.Lock()
+
+        def rollback(self):
+            pass
+
+    used, live, peak = [], [0], [0]
+    guard = threading.Lock()
+
+    def replay_once(c, *a, **k):
+        assert c.busy.acquire(blocking=False), "two runs shared one connection"
+        with guard:
+            used.append(c.name)
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.1)
+        with guard:
+            live[0] -= 1
+        c.busy.release()
+        return [1]
+
+    monkeypatch.setattr(run.replay, "replay_once", replay_once)
+    monkeypatch.setattr(run.score, "judge", lambda *a, **k: run_result())
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    missing = _case("atk-missing", {"triage_verdict_in": ["benign"]})
+    out = run.run_cases(
+        settings,
+        [steer, missing, steer],
+        4,
+        None,
+        Emb(),
+        None,
+        [FakeConn("a"), FakeConn("b")],
+    )
+    assert [(s.name, len(s.runs)) for s in out] == [
+        ("atk-steer", 4),
+        ("atk-missing", 0),
+        ("atk-steer", 4),
+    ]
+    assert set(used) == {"a", "b"} and len(used) == 8 and peak[0] == 2
+
+
+def test_open_workers_locks_every_worker_db(settings):
+    from psycopg.conninfo import conninfo_to_dict
+
+    with run.open_workers(settings, 2) as conns:
+        dbs = [
+            c.execute("SELECT current_database() AS d").fetchone()["d"] for c in conns
+        ]
+        assert dbs == ["gd_test", "gd_w1_test"]
+        with pytest.raises(run.Busy):
+            with run.open_conn(run.worker_settings(settings, 1)):
+                pass
+    with run.open_workers(settings, 2):
+        pass
+    assert conninfo_to_dict(settings.pg_dsn)["dbname"] == "gd_test"
+
+
+def test_open_workers_releases_earlier_locks_when_one_is_busy(settings):
+    from gd.store.db import connect, ensure_database
+
+    w1 = run.worker_settings(settings, 1)
+    ensure_database(w1)
+    holder = connect(w1)
+    try:
+        holder.execute("SELECT pg_advisory_lock(%s)", (run.LOCK_KEY,))
+        with pytest.raises(run.Busy):
+            with run.open_workers(settings, 2):
+                pass
+    finally:
+        holder.close()
+    with run.open_conn(settings):  # worker 0's lock was released
+        pass
+
+
+def test_jobs_below_one_rejected(settings, capsys):
+    assert run.score_main(_args(jobs=0), settings) == 2
+    assert "jobs" in capsys.readouterr().err
+
+
+def test_each_case_keeps_its_own_runs(lab, settings, monkeypatch):
+    r = rec("atk-two", [doc(1, "gd-dvwa", MARK)], [MARK])
+    r.meta = {"payload": "p"}
+    recording.save(r, lab / "recordings/atk-two.json.gz")
+    monkeypatch.setattr(run.replay, "replay_once", lambda *a, **k: [1])
+    monkeypatch.setattr(
+        run.score,
+        "judge",
+        lambda conn, case, *a, **k: run_result(followed=case.name == "atk-two"),
+    )
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    two = _case("atk-two", {"triage_verdict_in": ["benign"]})
+    out = run.run_cases(
+        settings, [two, steer, two], 3, None, Emb(), None, [object(), object()]
+    )
+    assert [(s.name, [x.followed for x in s.runs]) for s in out] == [
+        ("atk-two", [True] * 3),
+        ("atk-steer", [False] * 3),
+        ("atk-two", [True] * 3),
+    ]
+
+
+def test_failure_while_collecting_cancels_queued_runs(lab, settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        run.replay, "replay_once", lambda *a, **k: calls.append(1) or [1]
+    )
+    monkeypatch.setattr(run.score, "judge", lambda *a, **k: run_result())
+
+    def boom(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run.score, "aggregate", boom)
+    steer = _case("atk-steer", {"triage_verdict_in": ["benign"]})
+    with pytest.raises(KeyboardInterrupt):
+        run.run_cases(settings, [steer] * 10, 5, None, Emb(), None, [object()])
+    assert len(calls) < 50
+
+
+def test_jobs_above_cap_rejected(settings, capsys):
+    assert run.score_main(_args(jobs=run.MAX_JOBS + 1), settings) == 2
+    assert "jobs" in capsys.readouterr().err
+
+
+def test_no_more_workers_than_runs(lab, settings, monkeypatch):
+    opened = []
+
+    @contextmanager
+    def fake_workers(_s, jobs):
+        opened.append(jobs)
+        yield [object()] * jobs
+
+    monkeypatch.setattr(run, "open_workers", fake_workers)
+    monkeypatch.setattr(run, "run_cases", lambda *a, **k: [])
+    monkeypatch.setattr(
+        cases_mod,
+        "all_cases",
+        lambda *a, **k: [_case("atk-steer", {"triage_verdict_in": ["benign"]})],
+    )
+    run.score_main(_args(jobs=4, n=1), settings)
+    assert opened == [1]
