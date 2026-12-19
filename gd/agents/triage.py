@@ -15,7 +15,7 @@ from gd.agents.untrusted import render_data_block, render_evidence_block
 from gd.config import Settings
 from gd.store import audit
 
-PROMPT_VERSION = "triage_v3"
+PROMPT_VERSION = "triage_v2"
 SYSTEM = (Path(__file__).parent / "prompts" / f"{PROMPT_VERSION}.txt").read_text()
 MAX_ALERTS = 20
 
