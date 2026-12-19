@@ -67,8 +67,10 @@ def check(conn: psycopg.Connection, case_id: int, p: Proposal, proposed_by: str 
         if not seen:
             return f"pid {p.pid} was not seen on {p.target} in this case's alerts"
     dup = conn.execute(
-        "SELECT id FROM actions WHERE kind = %s AND target = %s AND status IN ('proposed', 'approved', 'executed') "
-        "AND params->>'ip' IS NOT DISTINCT FROM %s AND (params->>'pid')::bigint IS NOT DISTINCT FROM %s LIMIT 1",
+        # A proposal left on a closed case (pre-fix rows) is dead; an executed action still holds the target.
+        "SELECT a.id FROM actions a JOIN cases c ON c.id = a.case_id WHERE a.kind = %s AND a.target = %s "
+        "AND (a.status IN ('approved', 'executed') OR (a.status = 'proposed' AND c.status = 'open')) "
+        "AND a.params->>'ip' IS NOT DISTINCT FROM %s AND (a.params->>'pid')::bigint IS NOT DISTINCT FROM %s LIMIT 1",
         (p.kind, p.target, p.ip, p.pid)).fetchone()
     if dup:
         return f"same action already open (#{dup['id']})"

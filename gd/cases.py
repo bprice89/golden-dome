@@ -1,6 +1,7 @@
 """Case queries shared by the CLI and mission control, and closing a case."""
 import psycopg
 
+from gd.actions import store
 from gd.pipeline.grouping import LOCK as GROUPING_LOCK
 from gd.store import audit
 
@@ -14,7 +15,7 @@ FRESH_SQL = """(SELECT count(*) FROM case_alerts ca JOIN alerts a ON a.id = ca.a
 
 
 def close_case(conn: psycopg.Connection, case_id: int, reason: str, actor: str = "operator") -> bool:
-    """Closes an open case and drops its queued triage; audited. New alerts then open a fresh case."""
+    """Closes an open case, drops its queued triage and rejects its undecided proposals; audited. New alerts then open a fresh case."""
     if not reason.strip():
         raise ValueError("closing a case needs a reason")
     with conn.transaction():
@@ -24,5 +25,8 @@ def close_case(conn: psycopg.Connection, case_id: int, reason: str, actor: str =
                             (case_id,)).fetchone():
             return False
         conn.execute("DELETE FROM jobs WHERE case_id = %s AND status = 'pending'", (case_id,))
+        # Undecided proposals die with the case; left open they'd block the same action on a new case.
+        for r in conn.execute("SELECT id FROM actions WHERE case_id = %s AND status = 'proposed'", (case_id,)).fetchall():
+            store.reject(conn, r["id"], "case closed before a decision", actor=actor)
         audit.append(conn, actor, "case.close", {"case_id": case_id, "reason": reason.strip()})
     return True

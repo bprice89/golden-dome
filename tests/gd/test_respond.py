@@ -148,3 +148,18 @@ def test_guarded_investigation_still_gets_a_plan(conn, settings):
     block = llm.calls[0][1].split("event:investigation")[1].split("</evidence")[0]
     assert '"verdict": "suspicious"' in block and "benign" not in block
     assert "guard_reason" in block and "injection flags: verdict_steering" in block
+
+
+def test_case_closed_during_llm_call_gets_no_proposals(conn, settings):
+    # The operator closes the case while the model is thinking: nothing may be left 'proposed' on it.
+    from gd.cases import close_case
+    c, ids = _case(conn, settings)
+
+    def close_then_answer(user):
+        close_case(conn, c, "closed mid-respond")
+        return plan(prop(ids))
+    assert respond_case(conn, c, FakeLLM(close_then_answer), settings) is None
+    assert _actions(conn) == []
+    step = _step(conn)  # the spent model call still shows up (tokens, budget, why nothing was proposed)
+    assert step["status"] == "skipped" and step["output"] == {"reason": "case closed during the model call"}
+    # Not covered: the two-connection race, where FOR SHARE makes a concurrent close wait and then reject.

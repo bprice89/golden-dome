@@ -119,3 +119,16 @@ def test_cli_close_blank_reason_is_usage_error(conn, settings, capsys):
     cid = _case(conn, settings)
     assert cli.main(["close", str(cid), "--reason", "  "]) == 2
     assert "reason" in capsys.readouterr().err
+
+
+def test_close_rejects_pending_proposals(conn, settings):
+    from gd.actions import store
+    from gd.actions.store import Proposal
+    cid = _case(conn, settings)
+    pending = store.add(conn, cid, Proposal(kind="isolate_container", target="gd-ssh", rationale="r"), "agent", None,
+                        actor="respond")
+    assert close_case(conn, cid, "done with it")
+    row = conn.execute("SELECT status, decided_by, decision_note FROM actions WHERE id = %s", (pending,)).fetchone()
+    assert row["status"] == "rejected" and row["decided_by"] == "operator" and "case closed" in row["decision_note"]
+    acts = [r["action"] for r in conn.execute("SELECT action FROM audit_log ORDER BY id")]
+    assert acts[-2:] == ["action.rejected", "case.close"]
