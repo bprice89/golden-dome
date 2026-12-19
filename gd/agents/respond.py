@@ -99,6 +99,12 @@ def respond_case(conn: psycopg.Connection, case_id: int, llm: TriageLLM, setting
               res, prompt)
         audit.append(conn, "respond", "respond.rejected", {"case_id": case_id})
         return None
+    # Re-check after the slow model call. FOR SHARE blocks a concurrent close until we commit, so close_case
+    # then sees these proposals and rejects them; if the close won, propose nothing.
+    if conn.execute("SELECT 1 FROM cases WHERE id = %s AND status = 'open' FOR SHARE", (case_id,)).fetchone() is None:
+        _step(conn, case_id, job_id, "skipped", alert_ids, res.model, {"reason": "case closed during the model call"},
+              res, prompt)
+        return None
     ids = [store.add(conn, case_id, p, "agent", policy.check(conn, case_id, p), actor="respond")
            for p in out.proposals]
     _step(conn, case_id, job_id, "ok", alert_ids, res.model, {"summary": out.summary, "action_ids": ids}, res, prompt)

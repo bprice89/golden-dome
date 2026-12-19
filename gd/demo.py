@@ -157,10 +157,18 @@ def check_db_state(conn) -> list[Check]:
     state = contained(conn).get("gd-dvwa")
     if state:  # isolated or paused from a previous run: the live attack would fail at step 1
         out.append(Check("gd-dvwa", "fail", f"still {state}", "Undo its action in the drawer (gd actions lists them)"))
-    fb = conn.execute("SELECT case_id FROM actions WHERE kind = 'isolate_container' AND target = 'gd-dvwa' "
+    stale = conn.execute("SELECT a.id, a.kind, a.target FROM actions a JOIN cases c ON c.id = a.case_id "
+                         "WHERE a.status = 'proposed' AND c.status = 'closed' ORDER BY a.id").fetchall()
+    if stale:  # left over from before close_case rejected them; clutter in the drawer, not a blocker any more
+        shown = ", ".join(f"#{r['id']} {r['kind']} {r['target']}" for r in stale[:5])
+        more = f", +{len(stale) - 5} more" if len(stale) > 5 else ""
+        out.append(Check("stale proposals", "warn", f"{len(stale)}: {shown}{more}",
+                         'uv run gd action reject <id> --note "stale: case closed"'))
+    fb = conn.execute("SELECT case_id FROM actions WHERE kind IN ('isolate_container', 'pause_container') "
+                      "AND target = 'gd-dvwa' "
                       "AND status IN ('executed', 'undone') ORDER BY id DESC LIMIT 1").fetchone()
     out.append(Check("fallback S1 case", "ok", f"case #{fb['case_id']}") if fb else
-               Check("fallback S1 case", "warn", "no case with an approved dvwa isolation",
+               Check("fallback S1 case", "warn", "no case with an approved dvwa containment",
                      "seed it: docs/demo.md 'One-time seeding' step 1 (live lab traffic)"))
     mem = conn.execute("SELECT case_id FROM memory WHERE verdict = 'benign' AND EXISTS "
                        "(SELECT 1 FROM unnest(entities) e WHERE e LIKE '%:gd-postgres') "

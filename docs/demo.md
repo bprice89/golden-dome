@@ -9,7 +9,7 @@ because they need lab setup (S2) or an hour of scoring (red team) that doesn't f
 | 1 | 0:00–0:45 | Cold open | static |
 | 2 | 0:45–1:30 | The lab | static |
 | 3 | 1:30–4:00 | S1 attack: detect, triage, investigate | **live** |
-| 4 | 4:00–5:30 | Respond: approve isolation, attack stops | **live** |
+| 4 | 4:00–5:30 | Respond: approve containment, attack stops | **live** |
 | 5 | 5:30–6:45 | S2 benign backup and memory | pre-run case |
 | 6 | 6:45–8:45 | Red-teaming our own agents | recorded scores |
 | 7 | 8:45–10:00 | Breadth and close | static |
@@ -19,9 +19,9 @@ because they need lab setup (S2) or an hour of scoring (red team) that doesn't f
 These create the pre-run cases scenes 4 (fallback), 5 and 6 point at. `make demo-prep` warns until they exist.
 
 1. **Fallback S1 case.** With `make gd-run`, `make mission` and `make attack` running: in the attack console pick
-   S1, tick "hold after step 1", ARM, FIRE. When the drawer for gd-dvwa shows the `isolate_container gd-dvwa`
-   proposal, Approve it, then CONTINUE ATTACK in the console: step 2 fails. Click Undo on the action. Leave the case
-   open or closed; `demo-prep` finds it by its isolation action.
+   S1, tick "hold after step 1", ARM, FIRE. When the drawer for gd-dvwa shows an `isolate_container` or
+   `pause_container gd-dvwa` proposal, Approve it, then CONTINUE ATTACK in the console: step 2 fails. Click Undo on the action. Leave the case
+   open or closed; `demo-prep` finds it by its containment action.
 2. **S2 memory and the on-stage S2 case.** Follow `scenarios/S2/runbook.md` steps 1–3 (run, confirm benign
    with notes "nightly pg_dumpall backup", close). Then `make s2` once more and leave that case **open**: it's
    the scene 5 case, and its drawer shows the confirmation under Memory.
@@ -35,7 +35,7 @@ These create the pre-run cases scenes 4 (fallback), 5 and 6 point at. `make demo
 1. Shells: `make gd-run`, `make mission`, `make attack` (one each).
 2. `make demo-prep`: read-only checks plus loading the model into Ollama. Fix every FAIL; read the WARNs.
    Run it shortly before starting: Ollama unloads an idle model after its keep-alive (default 5 min).
-   It catches the two failures seen before: Zeek running but blind, and gd-dvwa still isolated from a
+   It catches the two failures seen before: Zeek running but blind, and gd-dvwa still isolated or paused from a
    previous run.
 3. Close noise cases (`make case-close ID=… REASON=…`) so the case list shows only the scene 5 case,
    the fallback case (if open) and the guarded steer case (if seeded).
@@ -84,19 +84,22 @@ evidence timeline and ATT&CK chips.
 
 ### 4. Respond (4:00–5:30) — live
 
-**What happens:** respond proposes `isolate_container gd-dvwa` in the drawer's actions section, with the
-agent's reasoning beside it. (A proposal the policy gate blocks shows "Blocked by policy" and no Approve.)
+**What happens:** respond proposes containing gd-dvwa (`isolate_container` or `pause_container`; it picked
+pause in the 2026-12-19 seeding run) in the drawer's actions section, with the agent's reasoning beside it.
+If it proposes both, approve one. (A proposal the policy gate blocks shows "Blocked by policy" and no Approve.)
 
-> "The respond agent wants to cut DVWA off the network. The policy gate already checked it: the target
+> "The respond agent wants to stop DVWA: cut it off the network, or freeze it. The policy gate already checked it: the target
 > has to be a machine the alerts are actually about, not one named in attacker-written text. But nothing
 > runs until a human says so."
 
 **Clicks:** Approve → confirm. The map ring turns CONTAINED. Attack console → CONTINUE ATTACK. Step 2 fails.
+With pause, step 2 hangs before failing: about 110 s in the 2026-12-19 seeding run (curl timeout). Talk
+through it: the attacker's request is stuck against a frozen machine.
 
 > "Approved, executed by a signed executor in the lab, and the attacker's next step dies. Undo puts it
 > back."
 
-Click **Undo** now or right after the demo (`demo-prep` fails if DVWA is left isolated).
+Click **Undo** now or right after the demo (`demo-prep` fails if DVWA is left isolated or paused).
 
 **If it stalls** (no proposal by 5:00): say "here's the same run from earlier" and open the fallback case.
 
@@ -151,5 +154,5 @@ Close on the KPI row, with S1 selected: attack steps caught, median time to dete
 
 ## After the demo
 
-- Undo the isolation if not done (drawer, or `uv run gd action undo <id>`).
+- Undo the containment if not done (drawer, or `uv run gd action undo <id>`).
 - Leave the S2 case open for next time, or re-run seeding step 2.

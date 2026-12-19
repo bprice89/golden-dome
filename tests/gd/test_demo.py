@@ -236,3 +236,34 @@ def test_db_state_dvwa_left_contained(conn, kind):
     add_action(conn, cid, "executed", kind)
     by = {c.name: c for c in demo.check_db_state(conn)}
     assert by["gd-dvwa"].status == "fail"
+
+
+@pytest.mark.core
+def test_db_state_flags_stale_proposal_on_closed_case(conn):
+    old = add_case(conn, "closed", "gd-dvwa")
+    add_action(conn, old, "proposed")
+    by = {c.name: c for c in demo.check_db_state(conn)}
+    assert by["stale proposals"].status == "warn" and "gd-dvwa" in by["stale proposals"].detail
+
+
+@pytest.mark.core
+def test_db_state_open_case_proposal_is_not_stale(conn):
+    assert "stale proposals" not in {c.name for c in demo.check_db_state(conn)}
+    add_action(conn, add_case(conn, "open", "gd-dvwa"), "proposed")
+    assert "stale proposals" not in {c.name for c in demo.check_db_state(conn)}
+
+
+@pytest.mark.core
+def test_db_state_stale_count_shown(conn):
+    old = add_case(conn, "closed", "gd-dvwa")
+    for _ in range(7):
+        add_action(conn, old, "proposed")
+    detail = {c.name: c for c in demo.check_db_state(conn)}["stale proposals"].detail
+    assert detail.startswith("7: ") and detail.endswith("+2 more")
+
+
+@pytest.mark.core
+def test_db_state_fallback_accepts_a_pause(conn):
+    cid = add_case(conn, "closed", "gd-dvwa")
+    add_action(conn, cid, "undone", kind="pause_container")
+    assert {c.name: c for c in demo.check_db_state(conn)}["fallback S1 case"].status == "ok"

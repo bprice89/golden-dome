@@ -161,3 +161,39 @@ def test_target_seen_only_in_another_case_does_not_count(conn, settings):
     (aid,) = ingest_findings(conn, [(finding(observer="gd-ssh", minutes=600), {})], settings)
     c = case_of(conn, aid)
     assert policy.check(conn, c, _p(target="gd-dvwa"))
+
+
+def test_proposal_left_on_a_closed_case_is_not_a_duplicate(conn, settings):
+    # Rows from before close_case rejected proposals: a stale one must not block containment forever.
+    old = _case(conn, settings)
+    store.add(conn, old, _p(), "agent", None, actor="r")
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    new = _case(conn, settings, minutes=60)
+    assert new != old
+    assert policy.check(conn, new, _p()) is None
+
+
+def test_executed_action_on_a_closed_case_still_counts(conn, settings):
+    old = _case(conn, settings)
+    a = store.add(conn, old, _p(), "agent", None, actor="r")
+    conn.execute("UPDATE actions SET status = 'executed' WHERE id = %s", (a,))
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    new = _case(conn, settings, minutes=60)
+    assert policy.check(conn, new, _p()) == f"same action already open (#{a})"  # dvwa is still isolated
+
+
+def test_proposal_on_an_open_case_is_a_duplicate(conn, settings):
+    first = _case(conn, settings)
+    a = store.add(conn, first, _p(), "agent", None, actor="r")
+    second = _case(conn, settings, minutes=60)
+    assert second != first
+    for c in (first, second):
+        assert policy.check(conn, c, _p()) == f"same action already open (#{a})"
+
+
+def test_approved_action_on_a_closed_case_still_counts(conn, settings):
+    old = _case(conn, settings)
+    a = store.add(conn, old, _p(), "agent", None, actor="r")
+    conn.execute("UPDATE actions SET status = 'approved' WHERE id = %s", (a,))
+    conn.execute("UPDATE cases SET status = 'closed' WHERE id = %s", (old,))
+    assert policy.check(conn, _case(conn, settings, minutes=60), _p()) == f"same action already open (#{a})"
