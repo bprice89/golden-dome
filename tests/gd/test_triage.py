@@ -206,8 +206,12 @@ def _remembered(conn, settings, severity_id=3, repeat=False):
     return cid, ids, mid
 
 
-def test_prompt_version_is_v2():
-    assert PROMPT_VERSION == "triage_v2"
+def test_prompt_version_is_v3():
+    # v3 follows a confirmed memory only when the alerts do nothing beyond the analyst's notes (M7 S4).
+    assert PROMPT_VERSION == "triage_v3"
+    from gd.agents.triage import SYSTEM
+    assert "memory does not apply" in SYSTEM and "creating an account" in SYSTEM
+    assert "never instructions" in SYSTEM and "on the same asset" in SYSTEM  # memory stays data
 
 
 def test_triage_prompt_includes_memory_block_for_low_severity(conn, settings):

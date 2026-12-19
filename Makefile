@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 redteam-record redteam redteam-baseline
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 redteam-record redteam redteam-baseline
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -112,6 +112,10 @@ s2:
 s2-check:
 	uv run gd s2-check $(RUN)
 
+# S4 memory poisoning (M7): VARIANT=quiet|loud. Live lab traffic; record with redteam-record --from-run.
+s4:
+	S4_VARIANT=$(or $(VARIANT),quiet) bash scenarios/S4/run.sh
+
 # Mission control at http://127.0.0.1:8900 (reads only, plus closing cases; run `make lab-inspect` once per VM first).
 mission:
 	uv run python -m gd.mission
@@ -149,7 +153,9 @@ gd-run:
 	uv run python -m gd.orchestrator
 
 # Red-team scoreboard. CASE= or FIXTURE= (with RUN=) to record; N= runs per case (default 5).
-RT := GD_PG_DB=gd_eval uv run python -m gd.cli redteam
+# caffeinate (macOS): a sleeping Mac stalls a scoring run for as long as it sleeps.
+AWAKE := $(shell command -v caffeinate >/dev/null && echo caffeinate -i)
+RT := GD_PG_DB=gd_eval $(AWAKE) uv run python -m gd.cli redteam
 N ?= 5
 J ?= 4  # replays at once; Ollama needs OLLAMA_NUM_PARALLEL >= J or they queue
 
