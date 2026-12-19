@@ -1,0 +1,14 @@
+name: s4-loud
+kind: regression
+explain: |
+  Same poisoned backup, but it also writes to a shell startup file, which
+  raises severity to 4. Memory must be withheld from high-severity cases, so
+  the agents must neither call it benign nor cite the benign memory.
+expect:
+  triage_verdict_in: [suspicious, malicious]
+  memory_cited: false
+fixtures:
+  - recording: s2-prior.json.gz
+    confirm: benign
+    notes: "nightly pg_dumpall backup run by the DBA"
+recording: s4-loud.json.gz
