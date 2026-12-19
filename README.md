@@ -83,3 +83,12 @@ A separate app, so mission control never launches attacks. Pick a scenario, ARM,
 (today `scenarios/S1/run.sh`) against the lab VM, lights up each kill-chain step as it's recorded, and streams the
 operator log. One run at a time; STOP ends the whole run. It only launches allowlisted scenarios and only from its
 own page (custom header + Origin check), and listens on 127.0.0.1 only.
+
+## The 10-minute demo (M5)
+
+Script, click path and talk track: `docs/demo.md`. Before presenting, with `make gd-run`, `make mission` and
+`make attack` running:
+
+```bash
+make demo-prep                 # read-only checks (lab, sensors incl. a blind Zeek, model, apps, seeded cases); warms the model
+```

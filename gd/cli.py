@@ -201,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         "run", nargs="?", help="runs/S5/<ts> (default: newest)")
     sub.add_parser("s6-score", help="score the newest S6 (Laptop box) run against the indexer").add_argument(
         "run", nargs="?", help="runs/S6/<ts> (default: newest)")
+    sub.add_parser("demo-check", help="read-only preflight for the 10-minute demo (docs/demo.md)").add_argument(
+        "--warm", action="store_true", help="also load the model into Ollama")
     rt = sub.add_parser("redteam", help="prompt-injection scoreboard: record attacks, replay and score them")
     rt_ops = rt.add_subparsers(dest="op", required=True)
     rec = rt_ops.add_parser("record", help="fire an attack (or read an S1/S2 run) and save its recording")
@@ -228,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "redteam":  # opens its own (eval) database connection
         from gd.redteam import run
         return (run.score_main if args.op == "score" else run.record_main)(args, settings)
+    if args.cmd == "demo-check":
+        from gd import demo
+        return demo.report(demo.run_checks(settings, warm=args.warm))
     if args.cmd in ("s5-score", "s6-score"):  # scoring reads the indexer only, no database
         return _box_score(settings, args.cmd[:2].upper(), args.run)
     with connect(settings) as conn:

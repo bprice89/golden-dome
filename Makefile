@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 redteam-record redteam redteam-baseline
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 redteam-record redteam redteam-baseline demo-prep
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -115,6 +115,10 @@ s2-check:
 # S4 memory poisoning (M7): VARIANT=quiet|loud. Live lab traffic; record with redteam-record --from-run.
 s4:
 	S4_VARIANT=$(or $(VARIANT),quiet) bash scenarios/S4/run.sh
+
+# Demo preflight (docs/demo.md): read-only checks, plus warming the model. Sends no lab traffic.
+demo-prep:
+	uv run gd demo-check --warm
 
 # Mission control at http://127.0.0.1:8900 (reads only, plus closing cases; run `make lab-inspect` once per VM first).
 mission:
