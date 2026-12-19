@@ -46,7 +46,8 @@ services:
       - /mnt/lab/sensors/wazuh-agent/laptop-ossec.conf:/var/ossec/etc/ossec.conf:ro
       - /var/lib/gd-laptop/agent/client.keys:/var/ossec/etc/client.keys:ro  # root:wazuh 0640, issued by laptop-up
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -x osqueryd && grep -q \"^status='connected'\" /var/ossec/var/run/wazuh-agentd.state"]
+      # No quotes: Falco exempts this exact command line (gd_laptop_healthcheck). `.` still rejects 'disconnected'.
+      test: ["CMD-SHELL", "pgrep -x osqueryd && grep -q ^status=.connected /var/ossec/var/run/wazuh-agentd.state"]
       interval: 5s
       retries: 12
 

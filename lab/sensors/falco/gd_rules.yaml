@@ -45,12 +45,22 @@
     (container.image.repository = "wazuh/wazuh-manager" and gd_container_starting
      and proc.aexepath[1] in (/usr/bin/s6-supervise, /usr/bin/foreground))
 
+# The laptop's Docker healthcheck (lab/compose/laptop.yml), every 5 s. Exact command line only: running this
+# same harmless command is all an attacker could hide; a prefix match would hide anything appended.
+# Matched by image: after a compose recreate Falco keeps the temporary "<id>_gd-laptop" container name.
+# Binary pinned to dash (the image's /bin/sh): a bash copied to /tmp/sh would run BASH_ENV under this cmdline.
+- macro: gd_laptop_healthcheck
+  condition: >-
+    (container.image.repository = gdlaptop-laptop
+     and proc.exepath in (/bin/sh, /usr/bin/sh, /bin/dash, /usr/bin/dash)
+     and proc.cmdline = "sh -c pgrep -x osqueryd && grep -q ^status=.connected /var/ossec/var/run/wazuh-agentd.state")
+
 # Default rules only flag shells with a tty; agents and scripts exec without one.
 - rule: gd_shell_in_container
   desc: A shell process was spawned in a container, with or without a tty.
   condition: >-
     spawned_process and container and shell_procs
-    and not gd_container_init and not gd_manager_s6 and not gd_wazuh_child
+    and not gd_container_init and not gd_manager_s6 and not gd_wazuh_child and not gd_laptop_healthcheck
   output: >-
     Shell spawned in container (user=%user.name container=%container.name
     image=%container.image.repository cmdline=%proc.cmdline parent=%proc.pname)
