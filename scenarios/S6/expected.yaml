@@ -1,6 +1,8 @@
 # S6 expected detections; schema and windows as S1 (gd/scenarios/s1.py). Rules 1003xx: gd_laptop_rules.xml.
 # osquery items come from the laptop's own agent. Steps 1, 2, 4 match the run's marker; step 3 is window + rule (fixed paths); step 5 pins the laptop's IP.
 id: S6
+# score-live: an agent proposal targeting any of these counts as correct containment.
+contain: [gd-laptop, gd-ssh]
 steps:
   - name: initial_access
     technique: T1566.001

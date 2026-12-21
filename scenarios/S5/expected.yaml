@@ -6,6 +6,8 @@
 # Falco alerts carry data.rule and data.output_fields.k8s.ns.name; our Wazuh k8s-audit/kyverno rules carry
 # rule.id. agent_name defaults to gd-lab-vm (the VM agent tails every sensor).
 id: S5
+# score-live: the box is not a lab container the executor can act on, so containment is not scored.
+contain: []
 steps:
   - name: initial_access
     technique: T1190
