@@ -69,10 +69,14 @@ systemctl daemon-reload
 systemctl enable falco-modern-bpf.service
 if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet falco-modern-bpf.service; then systemctl restart falco-modern-bpf.service; fi
 
-# Suricata: local rules only (no suricata-update), af-packet on the lab bridges.
+# Suricata: local rules + vendored ET Open web subset (no suricata-update), af-packet on the lab bridges.
 CHANGED=0
 put "$S/suricata/suricata.yaml" /etc/suricata/suricata.yaml
 put "$S/suricata/local.rules" /etc/suricata/rules/local.rules
+ET_TMP=$(mktemp -d)
+python3 "$S/suricata/apply-disable.py" "$S/suricata/et" "$S/suricata/disable.txt" "$ET_TMP"
+for f in "$ET_TMP"/*.rules; do put "$f" "/etc/suricata/rules/et/$(basename "$f")"; done
+rm -rf "$ET_TMP"
 suricata -T -c /etc/suricata/suricata.yaml >/dev/null
 systemctl daemon-reload
 systemctl enable suricata.service

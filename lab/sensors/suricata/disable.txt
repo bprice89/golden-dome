@@ -1,0 +1,1 @@
+# SIDs to switch off, one per line: <sid>  # reason. Only disabling is allowed (see the S7 design).
