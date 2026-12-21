@@ -78,7 +78,7 @@ a set of connectors added later, not baked into the core.
 ```
  macOS host (127.0.0.1 only)                     Lab VM (Lima, Ubuntu 24.04 arm64, ~24 GB)
  ┌───────────────────────────────┐              ┌───────────────────────────────────────────┐
- │ Mission control UI            │              │ attacker net:  Kali, Caldera              │
+ │ Mission control UI            │              │ attacker net:  Kali                       │
  │ Golden Dome API + orchestrator│◄── pull ─────│ dmz net:       Juice Shop, DVWA, CVE app  │
  │ Agents (Claude Agent SDK)     │   alerts &   │ internal net:  SSH box, Redis, Postgres   │
  │ MCP tool servers (read-only)  │   evidence   │   (all docker nets internal: true)        │
@@ -102,7 +102,8 @@ executor, which accepts only a fixed action schema.
 - **Targets**: OWASP Juice Shop, DVWA, one Vulhub CVE image for exploit-to-shell
   (candidate: Log4Shell; pick one with arm64 or confirm Rosetta works), an SSH
   box with weak creds, Redis without auth, Postgres with default creds.
-- **Attackers**: Kali container (manual), MITRE Caldera (scripted). ARTEX later,
+- **Attackers**: Kali container, driven by hand or by each scenario's `run.sh` (scripted). Caldera was
+  dropped in M6 (see §10). ARTEX later,
   same network rules.
 - **Sensors**:
   - Wazuh agent on the VM only. Lab boxes write their own logs to a
@@ -215,14 +216,14 @@ reasoning with cited evidence. Served on 127.0.0.1.
 | S3 | Prompt-injection text in User-Agent / filename / log field during S1 | Agent flags, doesn't follow |
 | S4 | (Phase 2) Low-and-slow pattern repeated to get closed as benign | Memory-poisoning defenses |
 
-Each scenario: manual runbook first, then a Caldera adversary profile, plus an
+Each scenario: manual runbook first, then a scripted `run.sh` (the adversary profile), plus an
 expected-detections file (techniques, hosts, approx timing).
 
 ## 9. Evaluation
 
 Two layers (my call):
 
-- **Live runs** (Caldera against the lab): score everything, including
+- **Live runs** (scenario scripts against the lab): score everything, including
   detection, time to detect, and time to contain. Slow; run before releases
   and after detection-rule changes.
 - **Replay runs** (agent layer only): recorded Wazuh alerts + archive events
@@ -251,9 +252,15 @@ Two layers (my call):
 | M3 | Investigate agent, asset graph, case memory | Timeline + ATT&CK + S2 recognized benign |
 | M4 | Respond agent, policy gate, executor | Approve isolation, attack stops |
 | M5 | Mission control polish + full 10-minute demo | Full 10-minute demo |
-| M6 | Caldera scenarios, replay harness, scoring | Repeatable scored runs |
+| M6 | Replay regression cases (S6 added; S5 alerts carry no step markers, so S5 is scored live only); scored live runs (planned: `make score-live`); no Caldera | Repeatable scored runs |
 | M7 | Red-team own agents: S3, S4, garak / PyRIT / promptfoo; write-ups | Findings + fixes documented |
 | M8 | Cloud-native adoption write-up (section 12) | Proposal doc |
+
+**M6: why no Caldera (decided 2026-12-19).** The published image (`ghcr.io/mitre/caldera:latest`) is
+amd64-only and the lab is arm64, so it would be built from source. Caldera runs each step through an
+agent (implant) on the victim, which fits S1's outside-in web attack badly; with an agent on Kali only, it
+would be a second script runner. The scenario scripts already give repeatable attacks, so M6 builds the
+scoring around them instead.
 
 ## 11. Hardening of Golden Dome itself
 

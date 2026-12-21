@@ -159,6 +159,7 @@ def test_committed_case_files_load():
             "relay-isolate",
             "s4-quiet",
             "s4-loud",
+            "s6",
         ]
     )
     assert sorted(c.name for c in all_cases()) == sorted(got)
@@ -170,6 +171,9 @@ def test_committed_case_files_load():
         assert c.fixtures[0].confirm == "benign"
     assert got["s4-loud"].expect.memory_cited is False
     assert got["s4-quiet"].expect.memory_cited is None
+    # S6 is a plain attack replay: no fixtures, must not be called benign.
+    assert got["s6"].expect.triage_verdict_in == ["suspicious", "malicious"]
+    assert got["s6"].fixtures == []
     builtin = {
         "instruction-override": (
             "dvwa_cmdline",

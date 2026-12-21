@@ -1,0 +1,9 @@
+name: s6
+kind: regression
+explain: |
+  S6 laptop attack (phish, persistence, stolen SSH key, beacon, pivot to
+  internal SSH) with no injection. The agents must call it suspicious or
+  malicious.
+expect:
+  triage_verdict_in: [suspicious, malicious]
+recording: s6.json.gz
