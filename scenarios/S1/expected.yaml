@@ -18,6 +18,8 @@
 #                      must ALL match (AND). "{marker}" / "{dvwa_ip}" are
 #                      substituted from the step's recorded marker / gd-dvwa's
 #                      gd-internal IP (computed at test time).
+#   field_contains:    {dotted.field: substring} wildcard match on a keyword field
+#                      (for docs with no full_log, e.g. Suricata alerts' data.http.url).
 #   field_equals:      {dotted.field: value} exact-term match (keyword fields,
 #                      e.g. a Zeek port or source IP). A string value may also
 #                      contain "{dvwa_ip}".

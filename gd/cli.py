@@ -81,6 +81,7 @@ def _s2_check(conn, run: str | None) -> int:
 _BOXES = {
     "S5": ("s5", lambda m, p: {"node_ip": m.load_node_ip(p) or ""}, "make box-up then make s5"),
     "S6": ("s6", lambda m, p: {"laptop_ip": m.load_laptop_ip(p) or ""}, "make laptop-up then make s6"),
+    "S7": ("s7", lambda m, p: m.load_ips(p), "make s7"),
 }
 
 
@@ -201,10 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         "run", nargs="?", help="runs/S5/<ts> (default: newest)")
     sub.add_parser("s6-score", help="score the newest S6 (Laptop box) run against the indexer").add_argument(
         "run", nargs="?", help="runs/S6/<ts> (default: newest)")
+    sub.add_parser("s7-score", help="score the newest S7 (Juice Shop) run against the indexer").add_argument(
+        "run", nargs="?")
     sub.add_parser("demo-check", help="read-only preflight for the 10-minute demo (docs/demo.md)").add_argument(
         "--warm", action="store_true", help="also load the model into Ollama")
     sl = sub.add_parser("score-live", help="run scenarios live against the lab and score the whole pipeline")
-    sl.add_argument("--scen", default="S1,S5,S6", help="comma list, run in order")
+    sl.add_argument("--scen", default="S1,S5,S6,S7", help="comma list, run in order")
     sl.add_argument("--from", dest="from_run", help="score this existing run dir instead of attacking (one --scen)")
     sl.add_argument("--keep-open", action="store_true", help="don't close the run's cases after scoring")
     sl.add_argument("--write-baseline", action="store_true")
@@ -241,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "demo-check":
         from gd import demo
         return demo.report(demo.run_checks(settings, warm=args.warm))
-    if args.cmd in ("s5-score", "s6-score"):  # scoring reads the indexer only, no database
+    if args.cmd in ("s5-score", "s6-score", "s7-score"):  # scoring reads the indexer only, no database
         return _box_score(settings, args.cmd[:2].upper(), args.run)
     with connect(settings) as conn:
         if args.cmd == "actions":

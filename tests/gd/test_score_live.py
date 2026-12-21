@@ -147,3 +147,28 @@ def test_indexer_error_is_retried_and_nothing_detected_stops_early(conn, setting
                            sleep=lambda _: None, log=lambda *_: None)
     assert n["calls"] > 1
     assert "nothing detected" in r["error"]  # stopped at SETTLE_S, not WAIT_S
+
+
+@pytest.mark.core
+def test_live_run_closes_side_cases_opened_during_it(conn, settings, lab, tmp_path, monkeypatch):
+    # e.g. Falco on gd-kali seeing nmap: a case the step alerts don't reach, opened by the run.
+    run, search, attack, made, _ = _live(conn, settings, lab, tmp_path, monkeypatch)
+
+    def attack_plus_side(s):
+        rc = attack(s)
+        made["side"] = case_of(conn, ingest_findings(conn, [(falco("gd-kali", 0.3), {})], settings)[0])
+        conn.commit()
+        return rc
+    _triage_after = iter(range(0, 10_000, 60))
+    r = score_live.run_one(conn, "SX", search, attack=attack_plus_side, clock=_triage_after.__next__,
+                           sleep=lambda _: _triage(conn, made["cid"], "malicious"), log=lambda *_: None)
+    assert r["side_cases"] == [made["side"]]
+    assert conn.execute("SELECT status FROM cases WHERE id = %s", (made["side"],)).fetchone()["status"] == "closed"
+    assert r["triaged_all"] is True
+
+
+def test_baseline_takes_timed_out_runs_only_when_every_case_was_triaged():
+    assert score_live.baseline_ok({"timed_out": False})
+    assert score_live.baseline_ok({"timed_out": True, "triaged_all": True})
+    assert not score_live.baseline_ok({"timed_out": True, "triaged_all": False})
+    assert not score_live.baseline_ok({"error": "x"})

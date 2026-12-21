@@ -1,0 +1,65 @@
+# S7 Juice Shop expected detections; schema and windows as S1 (gd/scenarios/s1.py).
+# Detection is the vendored ET Open web ruleset only (lab/sensors/suricata/et): no rule targets these steps.
+# Curl steps carry the run marker in the URL (gdm=<marker>). Suricata alerts in Wazuh have no full_log, so it is
+# matched in data.http.url.
+# Tool steps (nmap, sqlmap) pick their own URLs: matched by window plus kali -> juice IPs instead.
+id: S7
+# Network-only detections carry no machine name, so the policy gate refuses any containment (design finding).
+contain: []
+steps:
+  - name: recon
+    technique: T1595.003
+    host: gd-juice
+    explain: "nmap's http-enum script probes Juice Shop for known paths: the attacker maps the site."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_equals: {data.src_ip: "{kali_ip}", data.dest_ip: "{juice_ip}"}
+  - name: sqli_login
+    technique: T1190
+    host: gd-juice
+    explain: "The login form builds SQL from the email field: admin@juice-sh.op'-- logs in as admin without a password."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_contains: {data.http.url: "gdm={marker}"}
+  - name: sqli_dump
+    technique: T1190
+    host: gd-juice
+    explain: "sqlmap finds the union SQL injection in product search and dumps the Users table (emails, password hashes)."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_equals: {data.src_ip: "{kali_ip}", data.dest_ip: "{juice_ip}"}
+  - name: jwt_none
+    technique: T1550.001
+    host: gd-juice
+    explain: "A token with alg none and no signature is accepted: the attacker becomes another user."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_contains: {data.http.url: "gdm={marker}"}
+  - name: nosql_tamper
+    technique: T1190
+    host: gd-juice
+    explain: "A MongoDB $ne operator in the review update edits every review at once."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_contains: {data.http.url: "gdm={marker}"}
+  - name: ssrf
+    technique: T1190
+    host: gd-juice
+    explain: "The profile-image-by-URL feature fetches a URL server side: pointed at the cloud metadata address."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_contains: {data.http.url: "gdm={marker}"}
+  - name: xxe_read
+    technique: T1190
+    host: gd-juice
+    explain: "An uploaded XML file with an external entity makes the server read /etc/passwd."
+    expect_any:
+      - index: alerts
+        location_contains: suricata/eve.json
+        field_contains: {data.http.url: "gdm={marker}"}
