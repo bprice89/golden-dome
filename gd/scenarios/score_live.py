@@ -187,14 +187,27 @@ def run_one(conn, name: str, search, *, from_run: Path | None = None, keep_open:
             break
         log(f"{name}: {got['detected']}/{got['total']} detected, {len(cids)} case(s), waiting ({waited:.0f}s)")
         sleep(15)
+    got["triaged_all"] = bool(cids) and conn.execute(
+        "SELECT count(DISTINCT case_id) AS n FROM agent_steps WHERE case_id = ANY(%s) AND agent = 'triage' "
+        "AND status = 'ok'", (cids,)).fetchone()["n"] == len(cids)
     if from_run is None:
         got["older_cases"] = [c for c in cids if c < first_new]  # opened before the run: never closed here
+        # Cases the run opened that its step alerts don't reach (e.g. Falco on gd-kali seeing nmap). Left open,
+        # their proposals would block the same action in the next scenario.
+        got["side_cases"] = [r["id"] for r in conn.execute(
+            "SELECT id FROM cases WHERE id >= %s AND status = 'open' AND NOT id = ANY(%s) ORDER BY id",
+            (first_new, cids))]
+        conn.commit()
         if not keep_open:
-            for cid in cids:
-                if cid >= first_new:
-                    close_case(conn, cid, f"score-live run {run.name} scored", actor="score-live")
+            for cid in [c for c in cids if c >= first_new] + got["side_cases"]:
+                close_case(conn, cid, f"score-live run {run.name} scored", actor="score-live")
             conn.commit()
     return {"scenario": name, "run": run.name, **got}
+
+
+def baseline_ok(r: dict) -> bool:
+    """A timed-out run still counts once every case was triaged: detections and verdicts are final by then."""
+    return "error" not in r and (not r.get("timed_out") or bool(r.get("triaged_all")))
 
 
 def _fmt(s: float | None) -> str:
@@ -243,14 +256,16 @@ def main(args, settings) -> int:
               + ("  (timed out waiting)" if r.get("timed_out") else ""))
         if r.get("older_cases"):
             print(f"  note: case(s) {r['older_cases']} predate the run; left open")
+        if r.get("side_cases"):
+            print(f"  note: case(s) {r['side_cases']} opened during the run outside its steps; closed")
         for why in regressions(r, base.get(r["scenario"])):
             print(f"  REGRESSION: {why}")
             bad += 1
     print(f"wrote {out / 'score.json'}")
     if args.write_baseline:
-        ok = [r for r in results if "error" not in r and not r.get("timed_out")]
+        ok = [r for r in results if baseline_ok(r)]
         if len(ok) < len(results):
-            print("baseline skips errored or timed-out scenarios", file=sys.stderr)
+            print("baseline skips errored scenarios and timed-out ones with untriaged cases", file=sys.stderr)
         base.update({r["scenario"]: {k: r[k] for k in ("detected", "total", "verdict_ok", "contained")} for r in ok})
         BASELINE.write_text(json.dumps(base, indent=2, sort_keys=True) + "\n")
         print(f"wrote {BASELINE}")
