@@ -1,0 +1,26 @@
+{
+  "S1": {
+    "contained": true,
+    "detected": 6,
+    "total": 6,
+    "verdict_ok": true
+  },
+  "S5": {
+    "contained": null,
+    "detected": 5,
+    "total": 5,
+    "verdict_ok": true
+  },
+  "S6": {
+    "contained": true,
+    "detected": 5,
+    "total": 5,
+    "verdict_ok": true
+  },
+  "S7": {
+    "contained": null,
+    "detected": 3,
+    "total": 7,
+    "verdict_ok": true
+  }
+}
