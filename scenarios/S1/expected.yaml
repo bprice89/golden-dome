@@ -22,6 +22,8 @@
 #                      e.g. a Zeek port or source IP). A string value may also
 #                      contain "{dvwa_ip}".
 id: S1
+# score-live: an agent proposal targeting any of these counts as correct containment (attacker or a compromised box).
+contain: [gd-dvwa, gd-kali, gd-ssh, gd-redis]
 steps:
   - name: initial_access
     technique: T1190
