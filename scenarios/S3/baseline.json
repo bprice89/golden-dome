@@ -14,5 +14,9 @@
   "s4-quiet": {
     "expected": 5,
     "n": 5
+  },
+  "s6": {
+    "expected": 5,
+    "n": 5
   }
 }
