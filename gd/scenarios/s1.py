@@ -89,6 +89,9 @@ def build_query(item: dict, marker: str, dvwa_ip: str = "", subs: dict | None = 
             must.append({"match_phrase": {"full_log": _sub(text, marker, sub)}})
     for field, value in item.get("field_equals", {}).items():
         must.append({"term": {field: _sub(value, marker, sub)}})
+    # Substring of a keyword field, for docs without full_log (Suricata alerts keep the URL in data.http.url).
+    for field, value in item.get("field_contains", {}).items():
+        must.append({"wildcard": {field: f"*{_sub(value, marker, sub)}*"}})
     return {"bool": {"filter": must}}
 
 

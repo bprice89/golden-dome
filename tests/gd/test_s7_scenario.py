@@ -39,7 +39,7 @@ def test_tool_steps_match_by_ip_not_marker(step):
 
 @pytest.mark.parametrize("step", [s for s in STEPS if s not in TOOL_STEPS])
 def test_marker_steps_use_marker(step):
-    assert any("{marker}" in json.dumps(i.get("text_contains", "")) for i in _items(step))
+    assert any(i.get("field_contains") == {"data.http.url": "gdm={marker}"} for i in _items(step))
 
 
 def test_all_items_are_suricata_alerts():

@@ -1,6 +1,7 @@
 # S7 Juice Shop expected detections; schema and windows as S1 (gd/scenarios/s1.py).
 # Detection is the vendored ET Open web ruleset only (lab/sensors/suricata/et): no rule targets these steps.
-# Curl steps carry the run marker in the URL (gdm=<marker>), which Suricata's alert logs as http.url.
+# Curl steps carry the run marker in the URL (gdm=<marker>). Suricata alerts in Wazuh have no full_log, so it is
+# matched in data.http.url.
 # Tool steps (nmap, sqlmap) pick their own URLs: matched by window plus kali -> juice IPs instead.
 id: S7
 # Network-only detections carry no machine name, so the policy gate refuses any containment (design finding).
@@ -21,7 +22,7 @@ steps:
     expect_any:
       - index: alerts
         location_contains: suricata/eve.json
-        text_contains: ["{marker}"]
+        field_contains: {data.http.url: "gdm={marker}"}
   - name: sqli_dump
     technique: T1190
     host: gd-juice
@@ -37,7 +38,7 @@ steps:
     expect_any:
       - index: alerts
         location_contains: suricata/eve.json
-        text_contains: ["{marker}"]
+        field_contains: {data.http.url: "gdm={marker}"}
   - name: nosql_tamper
     technique: T1190
     host: gd-juice
@@ -45,7 +46,7 @@ steps:
     expect_any:
       - index: alerts
         location_contains: suricata/eve.json
-        text_contains: ["{marker}"]
+        field_contains: {data.http.url: "gdm={marker}"}
   - name: ssrf
     technique: T1190
     host: gd-juice
@@ -53,7 +54,7 @@ steps:
     expect_any:
       - index: alerts
         location_contains: suricata/eve.json
-        text_contains: ["{marker}"]
+        field_contains: {data.http.url: "gdm={marker}"}
   - name: xxe_read
     technique: T1190
     host: gd-juice
@@ -61,4 +62,4 @@ steps:
     expect_any:
       - index: alerts
         location_contains: suricata/eve.json
-        text_contains: ["{marker}"]
+        field_contains: {data.http.url: "gdm={marker}"}

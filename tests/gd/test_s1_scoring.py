@@ -156,3 +156,9 @@ def test_subs_scores_end_to_end_with_node_ip():
             if '"172.19.250.50"' in json.dumps(query) else []
     a = s1.score(STEPS, exp, search, subs={"node_ip": "172.19.250.50"})[0]
     assert (a.detected, a.ttd_s, a.doc_id) == (True, 3.0, "n")
+
+
+def test_field_contains_is_a_wildcard_on_that_field():
+    # Suricata alerts in Wazuh have no full_log; the step marker is only in data.http.url.
+    q = s1.build_query({"index": "alerts", "field_contains": {"data.http.url": "gdm={marker}"}}, "abc123")
+    assert {"wildcard": {"data.http.url": "*gdm=abc123*"}} in q["bool"]["filter"]
