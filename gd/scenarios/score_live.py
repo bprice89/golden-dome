@@ -18,7 +18,7 @@ import psycopg
 
 from gd.cases import close_case
 from gd.config import ROOT
-from gd.scenarios import s1, s5, s6
+from gd.scenarios import s1, s5, s6, s7
 
 RUNS_DIR = ROOT / "runs" / "score-live"
 BASELINE = ROOT / "scenarios" / "score-live-baseline.json"
@@ -39,6 +39,7 @@ SCENARIOS = {
     "S5": Scen(s5.RUNS_DIR, s5.load_expected, lambda r: {"node_ip": s5.load_node_ip(r) or ""}, "scenarios/S5/run.sh"),
     "S6": Scen(s6.RUNS_DIR, s6.load_expected, lambda r: {"laptop_ip": s6.load_laptop_ip(r) or ""},
                "scenarios/S6/run.sh"),
+    "S7": Scen(s7.RUNS_DIR, s7.load_expected, s7.load_ips, "scenarios/S7/run.sh"),
 }
 
 

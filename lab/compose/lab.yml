@@ -49,6 +49,9 @@ services:
   juice:
     image: ${JUICE_IMAGE}
     container_name: gd-juice
+    # Re-enables the challenges Juice Shop switches off in Docker (XXE, SSTI, RCE) for the S7 attack chain.
+    environment:
+      NODE_CONFIG: '{"challenges":{"safetyMode":"disabled"}}'
     networks: [attacker, dmz]
   cve:
     image: ${CVE_IMAGE}

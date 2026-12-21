@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 redteam-record redteam redteam-baseline demo-prep score-live
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 s7 redteam-record redteam redteam-baseline demo-prep score-live
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -105,6 +105,10 @@ laptop-down:
 s6:
 	bash scenarios/S6/run.sh
 
+# S7 Juice Shop web attacks (live traffic), detected by ET Open in Suricata. make box-score SCEN=S7 scores it.
+s7:
+	bash scenarios/S7/run.sh
+
 # Benign nightly backup on gd-postgres; s2-check scores the newest run (or RUN=runs/S2/<ts>).
 s2:
 	bash scenarios/S2/run.sh
@@ -116,7 +120,7 @@ s2-check:
 s4:
 	S4_VARIANT=$(or $(VARIANT),quiet) bash scenarios/S4/run.sh
 
-# Scored live runs (M6): attacks the lab for real. SL_SCEN=S1,S6 picks scenarios (default all three);
+# Scored live runs (M6): attacks the lab for real. SL_SCEN=S1,S6 picks scenarios (default S1,S5,S6,S7);
 # FROM=<run dir> rescores one run with no traffic; BASELINE=1 saves the result as the baseline.
 score-live:
 	uv run gd score-live $(if $(SL_SCEN),--scen $(SL_SCEN)) $(if $(FROM),--from $(FROM)) $(if $(BASELINE),--write-baseline)
