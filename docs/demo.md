@@ -40,8 +40,8 @@ These create the pre-run cases scenes 4 (fallback), 5 and 6 point at. `make demo
    Run it shortly before starting: Ollama unloads an idle model after its keep-alive (default 5 min).
    It catches the two failures seen before: Zeek running but blind, and gd-dvwa still isolated or paused from a
    previous run.
-3. Close noise cases (`make case-close ID=… REASON=…`) so the case list shows only the scene 5 case,
-   and the guarded steer case (if seeded).
+3. Close noise cases with `make cleanup` (lists them, asks y/N): it keeps the scene 5 case, the fallback
+   case and the guarded steer case (if seeded), and closes everything else, audited.
 4. Browser: tab 1 mission control (http://127.0.0.1:8900), tab 2 attack console (http://127.0.0.1:8901).
    Zoom to 125% or more if presenting on a projector. Bottom tab on "Agents"; the Attack run tab's scenario
    set to S1 (the KPI row follows it).

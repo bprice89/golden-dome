@@ -164,9 +164,8 @@ def check_db_state(conn) -> list[Check]:
         more = f", +{len(stale) - 5} more" if len(stale) > 5 else ""
         out.append(Check("stale proposals", "warn", f"{len(stale)}: {shown}{more}",
                          'uv run gd action reject <id> --note "stale: case closed"'))
-    fb = conn.execute("SELECT case_id FROM actions WHERE kind IN ('isolate_container', 'pause_container') "
-                      "AND target = 'gd-dvwa' "
-                      "AND status IN ('executed', 'undone') ORDER BY id DESC LIMIT 1").fetchone()
+    demo = demo_cases(conn)
+    fb = {"case_id": demo["fallback"]} if demo["fallback"] else None
     out.append(Check("fallback S1 case", "ok", f"case #{fb['case_id']}") if fb else
                Check("fallback S1 case", "warn", "no case with an approved dvwa containment",
                      "seed it: docs/demo.md 'One-time seeding' step 1 (live lab traffic)"))
@@ -176,20 +175,39 @@ def check_db_state(conn) -> list[Check]:
     out.append(Check("S2 memory", "ok", f"benign confirmation from case #{mem['case_id']}") if mem else
                Check("S2 memory", "warn", "no benign confirmation on gd-postgres",
                      "seed it: docs/demo.md 'One-time seeding' step 2 (live lab traffic)"))
+    s2 = {"id": demo["s2"]} if demo["s2"] else None
+    out.append(Check("S2 case", "ok", f"open case #{s2['id']} (scene 5)") if s2 else
+               Check("S2 case", "warn", "no open case on gd-postgres",
+                     "seed it: docs/demo.md 'One-time seeding' step 2 (live lab traffic)"))
+    noise = noise_cases(conn)
+    out.append(Check("open cases", "ok", "only the demo's cases") if not noise else
+               Check("open cases", "warn", f"{len(noise)} other open: {', '.join(map(str, noise[:10]))}",
+                     "close them all: make cleanup (keeps the demo's cases)"))
+    return out
+
+
+def demo_cases(conn) -> dict:
+    """Cases the demo script points at: the fallback S1 case (by its dvwa containment), the open scene-5 S2
+    case (newest open case on gd-postgres), and the guarded steer case (newest open one with triage.guarded)."""
+    fb = conn.execute("SELECT case_id FROM actions WHERE kind IN ('isolate_container', 'pause_container') "
+                      "AND target = 'gd-dvwa' "
+                      "AND status IN ('executed', 'undone') ORDER BY id DESC LIMIT 1").fetchone()
     s2 = conn.execute("SELECT c.id FROM cases c WHERE c.status = 'open' AND EXISTS (SELECT 1 FROM case_alerts ca "
                       "JOIN alert_entities ae ON ae.alert_id = ca.alert_id JOIN entities e ON e.id = ae.entity_id "
                       "WHERE ca.case_id = c.id AND e.type = 'asset' AND e.value = 'gd-postgres') "
                       "ORDER BY c.last_seen DESC LIMIT 1").fetchone()
-    out.append(Check("S2 case", "ok", f"open case #{s2['id']} (scene 5)") if s2 else
-               Check("S2 case", "warn", "no open case on gd-postgres",
-                     "seed it: docs/demo.md 'One-time seeding' step 2 (live lab traffic)"))
-    known = {fb["case_id"] if fb else None, s2["id"] if s2 else None}
-    noise = [r["id"] for r in conn.execute("SELECT id FROM cases WHERE status = 'open' ORDER BY id")
-             if r["id"] not in known]
-    out.append(Check("open cases", "ok", "only the demo's cases") if not noise else
-               Check("open cases", "warn", f"{len(noise)} other open: {', '.join(map(str, noise[:10]))}",
-                     "close noise: make case-close ID=<id> REASON=... (keep the guarded steer case if seeded)"))
-    return out
+    # Any flagged alert joining a benign case is guarded too, so keep only the newest open one.
+    g = conn.execute("SELECT max(c.id) AS id FROM audit_log a JOIN cases c ON c.id = (a.payload->>'case_id')::bigint "
+                     "WHERE a.action = 'triage.guarded' AND c.status = 'open'").fetchone()
+    return {"fallback": fb["case_id"] if fb else None, "s2": s2["id"] if s2 else None, "guarded": g["id"]}
+
+
+def noise_cases(conn, keep: set[int] = frozenset()) -> list[int]:
+    """Open cases that aren't the demo's own (nor in keep), oldest first."""
+    d = demo_cases(conn)
+    known = {d["fallback"], d["s2"], d["guarded"], *keep}
+    return [r["id"] for r in conn.execute("SELECT id FROM cases WHERE status = 'open' ORDER BY id")
+            if r["id"] not in known]
 
 
 def latest_redteam_scores(root: Path) -> tuple[str, list] | None:
