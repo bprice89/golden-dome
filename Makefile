@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 s7 redteam-record redteam redteam-baseline demo-prep score-live
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 s7 redteam-record redteam redteam-baseline demo-prep score-live up down
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -124,6 +124,14 @@ s4:
 # FROM=<run dir> rescores one run with no traffic; BASELINE=1 saves the result as the baseline.
 score-live:
 	uv run gd score-live $(if $(SL_SCEN),--scen $(SL_SCEN)) $(if $(FROM),--from $(FROM)) $(if $(BASELINE),--write-baseline)
+
+# Everything for the demo in one go (model, VM, lab, store, apps, preflight). Safe to rerun.
+up:
+	bash scripts/up.sh
+
+# Stop everything `make up` started.
+down:
+	bash scripts/down.sh
 
 # Demo preflight (docs/demo.md): read-only checks, plus warming the model. Sends no lab traffic.
 demo-prep:
