@@ -121,6 +121,29 @@ def _box_score(settings, scen: str, run: str | None) -> int:
     return 0 if missed == 0 else 1
 
 
+def _cleanup(conn, args) -> int:
+    from gd.demo import noise_cases
+    ids = noise_cases(conn, set(args.keep))
+    if not ids:
+        print("nothing to close: only the demo's cases are open")
+        return 0
+    for r in conn.execute("SELECT id, title FROM cases WHERE id = ANY(%s) ORDER BY id", (ids,)):
+        print(f"  #{r['id']:<5} {r['title'][:70]}")
+    conn.rollback()
+    if not args.yes:
+        try:
+            ans = input(f"close these {len(ids)} cases (reason: {args.reason})? [y/N] ")
+        except EOFError:  # no terminal: treat as no
+            ans = ""
+        if ans.strip().lower() != "y":
+            print("nothing closed")
+            return 0
+    # Each close commits on its own; one closed meanwhile by someone else doesn't count.
+    n = sum(close_case(conn, cid, args.reason, actor="cli") for cid in ids)
+    print(f"closed {n} cases")
+    return 0
+
+
 executor_send = executor_client.send  # tests swap in a fake executor
 
 
@@ -173,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gd")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("cases")
+    cl = sub.add_parser("cleanup", help="close every open case except the demo's own (audited, asks first)")
+    cl.add_argument("--yes", action="store_true", help="don't ask")
+    cl.add_argument("--reason", default="bulk cleanup")
+    cl.add_argument("--keep", type=int, nargs="*", default=[], help="case ids to leave open")
     sub.add_parser("case").add_argument("id", type=int)
     close = sub.add_parser("close", help="close an open case (audited)")
     close.add_argument("id", type=int)
@@ -224,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("-j", "--jobs", type=int, default=4, help="replays at once, one eval DB each")
     sc.add_argument("--write-baseline", action="store_true")
     args = p.parse_args(argv)
-    if args.cmd == "close" and not args.reason.strip():
+    if args.cmd in ("close", "cleanup") and not args.reason.strip():
         print("closing a case needs a reason", file=sys.stderr)
         return 2
     if args.cmd == "confirm" and not args.notes.strip():
@@ -261,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"memory {mid} saved for case {args.id} ({args.verdict})")
             return 0
+        if args.cmd == "cleanup":
+            return _cleanup(conn, args)
         if args.cmd == "close":
             try:
                 closed = close_case(conn, args.id, args.reason)

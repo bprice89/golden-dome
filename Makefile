@@ -1,7 +1,7 @@
 VM ?= gd-lab
 LAB_DIR := $(CURDIR)/lab
 
-.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 s7 redteam-record redteam redteam-baseline demo-prep score-live up down
+.PHONY: gd-run core-up core-down test-unit test-core mission vm-up vm-down vm-shell test lab-up lab-down restart wazuh-up wazuh-down wazuh-reset sensors-up s1 lab-inspect attack case-close s2 s2-check s4 executor-up executor-down box-up box-down box-reset box-mode box-check s5 box-score laptop-up laptop-down s6 s7 redteam-record redteam redteam-baseline demo-prep score-live up down cleanup
 
 # Idempotent: start an existing VM, else create it with only lab/ mounted.
 vm-up:
@@ -132,6 +132,10 @@ up:
 # Stop everything `make up` started.
 down:
 	bash scripts/down.sh
+
+# Close every open case except the demo's own (lists them, asks y/N, audited). REASON=... to change the note.
+cleanup:
+	uv run gd cleanup --reason="$${REASON:-bulk cleanup}"
 
 # Demo preflight (docs/demo.md): read-only checks, plus warming the model. Sends no lab traffic.
 demo-prep:
