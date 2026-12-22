@@ -11,7 +11,10 @@ pid() { docker inspect -f '{{.State.Pid}}' "$1"; }
 
 apply() {
   running gd-ssh && running gd-laptop || { echo "[hop] waiting: gd-ssh and gd-laptop must both run"; return 0; }
-  # alice's key opens labuser on gd-ssh (idempotent).
+  # alice's key opens labuser on gd-ssh. Read-only check first: this runs on every container start, and the
+  # write (a shell plus authorized_keys) is what Falco flags, so only do it when the key is missing.
+  local key; key=$(cat "$PUB")  # outside the ||: a missing .pub stops apply
+  docker exec gd-ssh grep -qxF "$key" /home/labuser/.ssh/authorized_keys 2>/dev/null ||
   docker exec -i gd-ssh sh -c 'k=$(cat); d=/home/labuser/.ssh; install -d -m 700 -o labuser -g labuser $d;
     touch $d/authorized_keys; grep -qxF "$k" $d/authorized_keys || echo "$k" >> $d/authorized_keys;
     chown labuser:labuser $d/authorized_keys; chmod 600 $d/authorized_keys' < "$PUB"
