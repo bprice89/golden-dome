@@ -29,7 +29,7 @@ sleep "${{FAKE_SLEEP:-0.3}}"
 echo '{{"name":"b","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
 echo "[s1] done"
 """)
-    return {"S1": {"title": "Web exploit to internal pivot", "script": script, "runs": runs,
+    return {"S1": {"title": "Web exploit to internal pivot", "script": script, "runs": runs, "holds": True,
                    "steps": [{"name": "a", "technique": "T1", "host": "h"}, {"name": "b", "technique": "T2", "host": "h"}]}}
 
 
@@ -203,6 +203,40 @@ def test_status_shows_the_commands_this_launch_sent(client):
                               "command": "127.0.0.1 ; echo <b>hi</b>"}]  # bad line skipped; text kept as-is
 
 
+def test_cmd_rows_show_with_the_step_host_as_target(tmp_path):
+    # S5/S6/S7 record {"name","start","cmd"}: shown as the command, sent to the step's host.
+    runs = tmp_path / "runs"
+    script = tmp_path / "run.sh"
+    script.write_text(f"""#!/usr/bin/env bash
+d="${{GD_RUN_DIR:-{runs}/x}}"; mkdir -p "$d"
+echo '{{"name":"recon","start":"x","cmd":"nmap -p3000 gd-juice"}}' >> "$d/commands.jsonl"
+echo '{{"name":"ghost","start":"x","cmd":"c"}}' >> "$d/commands.jsonl"
+echo '{{"name":"recon","start":"x","end":"y","marker":"m"}}' >> "$d/steps.jsonl"
+""")
+    sc = {"S7": {"title": "t", "script": script, "runs": runs,
+                 "steps": [{"name": "recon", "technique": "T1", "host": "gd-juice"}]}}
+    c = TestClient(create_app(sc, log_dir=tmp_path / "logs"), base_url="http://127.0.0.1:8901")
+    assert c.post("/api/run/S7", headers=H).status_code == 202
+    s = _wait_done(c)
+    assert s["commands"] == [{"name": "recon", "start": "x", "target": "gd-juice", "command": "nmap -p3000 gd-juice"}]
+
+
+def test_hold_refused_for_a_scenario_that_cannot_hold(scenario, tmp_path):
+    sc = {"S7": {**scenario["S1"], "holds": False}}
+    c = TestClient(create_app(sc, log_dir=tmp_path / "logs"), base_url="http://127.0.0.1:8901")
+    r = c.post("/api/run/S7", json={"hold_after": "a"}, headers=H)
+    assert r.status_code == 400 and "hold" in r.json()["detail"]
+
+
+def test_only_s1_holds():
+    from gd.attack.app import default_scenarios
+    assert {k for k, v in default_scenarios().items() if v.get("holds")} == {"S1"}
+
+
+def test_scenario_list_says_which_can_hold(client):
+    assert [s["holds"] for s in client.get("/api/scenarios").json()] == [True]
+
+
 def test_long_commands_are_cut(tmp_path):
     from gd.attack.app import _recorded
     (tmp_path / "commands.jsonl").write_text('{"name": "a", "command": "' + "x" * 5000 + '"}\n')
@@ -285,11 +319,14 @@ def test_run_sh_hold_waits_for_the_file(tmp_path):
     assert "holding after initial_access" in out and out.rstrip().endswith("after") and "holding after other" not in out
 
 
-def test_default_scenarios_has_s1_s5_and_s6():
+def test_default_scenarios_has_s1_s5_s6_and_s7():
     from gd.attack.app import default_scenarios
     from gd.config import ROOT
     sc = default_scenarios()
-    assert set(sc) == {"S1", "S5", "S6"}
+    assert set(sc) == {"S1", "S5", "S6", "S7"}
+    assert sc["S7"]["script"] == ROOT / "scenarios" / "S7" / "run.sh"
+    assert [st["name"] for st in sc["S7"]["steps"]] == [
+        "recon", "sqli_login", "sqli_dump", "jwt_none", "nosql_tamper", "ssrf", "xxe_read"]
     assert sc["S6"]["script"] == ROOT / "scenarios" / "S6" / "run.sh"
     assert [st["name"] for st in sc["S6"]["steps"]] == [
         "initial_access", "persistence", "credential_access", "command_and_control", "lateral_movement"]

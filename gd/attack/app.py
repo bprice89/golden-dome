@@ -22,7 +22,7 @@ from starlette.staticfiles import StaticFiles
 from gd.config import ROOT
 from gd.mission.app import _Headers
 from gd.redteam import drafts
-from gd.scenarios import s1, s5, s6
+from gd.scenarios import s1, s5, s6, s7
 
 PORT = 8901
 STATIC = Path(__file__).parent / "static"
@@ -39,7 +39,7 @@ def _steps(spec: dict) -> list[dict]:
 def default_scenarios() -> dict:
     return {
         "S1": {"title": "Web exploit on DVWA -> credential theft -> pivot to SSH/Redis -> persistence",
-               "script": ROOT / "scenarios" / "S1" / "run.sh", "runs": s1.RUNS_DIR,
+               "script": ROOT / "scenarios" / "S1" / "run.sh", "runs": s1.RUNS_DIR, "holds": True,
                "steps": _steps(s1.load_expected())},
         "S5": {"title": "Breakout box: web RCE -> steal SA token -> read secrets -> privileged pod -> node root",
                "script": ROOT / "scenarios" / "S5" / "run.sh", "runs": s5.RUNS_DIR,
@@ -47,6 +47,9 @@ def default_scenarios() -> dict:
         "S6": {"title": "Laptop box: phish -> persistence -> steal SSH key -> beacon -> pivot to internal SSH",
                "script": ROOT / "scenarios" / "S6" / "run.sh", "runs": s6.RUNS_DIR,
                "steps": _steps(s6.load_expected())},
+        "S7": {"title": "Juice Shop web attacks: recon -> SQL injection -> forged JWT -> NoSQL -> SSRF -> XXE",
+               "script": ROOT / "scenarios" / "S7" / "run.sh", "runs": s7.RUNS_DIR,
+               "steps": _steps(s7.load_expected())},
     }
 
 
@@ -164,6 +167,18 @@ def _recorded(run_dir: Path, name: str, need: tuple[str, ...] = ("name",)) -> li
     return out
 
 
+def _commands(run_dir: Path, steps: list[dict]) -> list[dict]:
+    """commands.jsonl rows as {name, target, command}. S5-S7 write {"name","cmd"}: target = that step's host."""
+    hosts = {st["name"]: st.get("host", "") for st in steps}
+    out = []
+    for row in _recorded(run_dir, "commands.jsonl"):
+        if "command" not in row and isinstance(row.get("cmd"), str) and hosts.get(row["name"]):
+            row = {**{k: v for k, v in row.items() if k != "cmd"}, "target": hosts[row["name"]], "command": row["cmd"]}
+        if isinstance(row.get("target"), str) and isinstance(row.get("command"), str):
+            out.append(row)
+    return out
+
+
 def create_app(scenarios: dict | None = None, log_dir: Path | None = None, drafts_dir: Path | None = None,
                inject_cmd=default_inject_cmd) -> Starlette:
     scenarios = scenarios if scenarios is not None else default_scenarios()
@@ -181,7 +196,8 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None, draft
         return None
 
     def list_scenarios(request):
-        return JSONResponse([{"id": k, "title": v["title"], "steps": v["steps"]} for k, v in scenarios.items()])
+        return JSONResponse([{"id": k, "title": v["title"], "steps": v["steps"], "holds": bool(v.get("holds"))}
+                             for k, v in scenarios.items()])
 
     def status(request):
         snap = runner.snapshot()
@@ -189,7 +205,7 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None, draft
         log = snap.pop("log_path")
         run_dir = sc["runs"] / snap["run_dir"] if sc and snap["run_dir"] else None
         steps = _recorded(run_dir, "steps.jsonl") if run_dir else []
-        commands = _recorded(run_dir, "commands.jsonl", need=("name", "target", "command")) if run_dir else []
+        commands = _commands(run_dir, sc.get("steps", [])) if run_dir else []
         held = bool(run_dir and snap["running"] and (run_dir / "hold").exists())
         inj = snap["scenario"] == INJECT and run_dir is not None
         return JSONResponse({**snap, "log": runner.tail(log), "steps": steps, "commands": commands, "held": held,
@@ -265,6 +281,8 @@ def create_app(scenarios: dict | None = None, log_dir: Path | None = None, draft
         if not isinstance(body, dict):
             return JSONResponse({"error": "Bad request", "detail": "body must be a JSON object"}, 400)
         hold = body.get("hold_after")
+        if "hold_after" in body and not scenarios[name].get("holds"):
+            return JSONResponse({"error": "Bad request", "detail": f"{name} cannot hold after a step"}, 400)
         if "hold_after" in body and hold not in {st["name"] for st in scenarios[name]["steps"]}:
             return JSONResponse({"error": "Bad request", "detail": f"hold_after must be a step of {name}"}, 400)
         if not runner.start(name, scenarios[name], hold):
