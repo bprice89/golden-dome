@@ -6,7 +6,7 @@ import psycopg
 from gd.actions.store import Proposal
 
 # Must match lab/compose/lab.yml + the S6 laptop (laptop.yml; tests check); the executor keeps its own copy.
-LAB_CONTAINERS = frozenset({"gd-kali", "gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-cve", "gd-ssh", "gd-redis",
+LAB_CONTAINERS = frozenset({"gd-kali", "gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-waf", "gd-cve", "gd-ssh", "gd-redis",
                             "gd-postgres", "gd-laptop"})
 LAB_SUBNETS = {"gd-attacker": ("172.19.0.0/16", "172.19.0.1"), "gd-dmz": ("172.20.0.0/16", "172.20.0.1"),
                "gd-internal": ("172.18.0.0/16", "172.18.0.1"), "gd-corp": ("172.21.0.0/16", "172.21.0.1")}

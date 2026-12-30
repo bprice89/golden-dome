@@ -12,7 +12,7 @@ from test_isolation import _nets, _pid, _probe
 from wazuh_client import indexer_get, wait_for_doc, wazuh_api
 
 MANAGER = "gd-wazuh-manager"
-LAB = ["gd-kali", "gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-cve",
+LAB = ["gd-kali", "gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-waf", "gd-cve",
        "gd-ssh", "gd-redis", "gd-postgres"]
 
 
@@ -81,7 +81,7 @@ def test_manager_does_not_route():
     assert vm(f"{mns} cat /proc/sys/net/ipv4/ip_forward").stdout.strip() == "0"
     assert vm(f"{mns} cat /proc/sys/net/ipv6/conf/all/forwarding").stdout.strip() == "0"
     mgr_ip = _nets(MANAGER)["gd-wazuh"]
-    for c in ("gd-kali", "gd-juice", "gd-cve", "gd-dvwa-db", "gd-ssh"):
+    for c in ("gd-kali", "gd-juice", "gd-waf", "gd-cve", "gd-dvwa-db", "gd-ssh"):
         for port in (1514, 1515, 55000):
             r = _probe(c, mgr_ip, port)
             # nc -z exit 1 = connect failed; 126/127 would mean the probe did not run.

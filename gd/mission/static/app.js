@@ -134,11 +134,11 @@ const ZONES = [
 ];
 const POS = {
   "gd-kali": [115, 280],
-  "gd-dvwa": [430, 130], "gd-juice": [430, 230], "gd-cve": [430, 330], "gd-dvwa-db": [430, 430],
+  "gd-dvwa": [430, 130], "gd-waf": [360, 230], "gd-juice": [490, 230], "gd-cve": [430, 330], "gd-dvwa-db": [430, 430],
   "gd-ssh": [765, 170], "gd-redis": [765, 280], "gd-postgres": [765, 390],
   "gd-laptop": [500, 570],
 };
-const LINKS = [["gd-kali", "gd-dvwa"], ["gd-kali", "gd-juice"], ["gd-kali", "gd-cve"], ["gd-dvwa", "gd-dvwa-db"],
+const LINKS = [["gd-kali", "gd-dvwa"], ["gd-kali", "gd-waf"], ["gd-waf", "gd-juice"], ["gd-kali", "gd-cve"], ["gd-dvwa", "gd-dvwa-db"],
   ["gd-dvwa", "gd-ssh"], ["gd-dvwa", "gd-redis"], ["gd-dvwa", "gd-postgres"],
   ["gd-kali", "gd-laptop"], ["gd-laptop", "gd-ssh"]];  // phish in; the one hop to gd-ssh
 const STATUS = { none: "", detected: "DETECTED", judged: "SHIELD", cleared: "CLEARED" };

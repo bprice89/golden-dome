@@ -88,7 +88,7 @@ def wazuh_to_finding(doc_id: str, src: dict) -> Finding:
         attacks=list(_get(rule, "mitre.id") or []),
         observer=_get(src, "agent.name") or "",
         observer_ip=_get(src, "agent.ip"),
-        src_ip=data.get("src_ip") or data.get("srcip"),
+        src_ip=data.get("src_ip") or data.get("srcip") or _get(data, "transaction.client_ip"),  # WAF audit log
         dst_ip=data.get("dest_ip") or data.get("dstip"),
         container=_container(_get(data, "output_fields.container.name")),
         host=_host(src.get("location")),

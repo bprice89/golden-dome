@@ -13,7 +13,7 @@ def dexec_fail_ok(args: str):
     return vm(f"sudo docker {args}", check=False)
 
 NETS = ["gd-attacker", "gd-dmz", "gd-internal"]
-TARGETS = ["gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-ssh", "gd-redis", "gd-postgres"]
+TARGETS = ["gd-dvwa", "gd-dvwa-db", "gd-juice", "gd-waf", "gd-ssh", "gd-redis", "gd-postgres"]
 IMAGE_RE = re.compile(r"^\s*image:\s*(\S+)", re.M)
 FROM_RE = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", re.M | re.I)
 
@@ -35,7 +35,8 @@ def _running_lab_containers() -> list:
 EXPECTED = {
     "gd-kali": {"gd-attacker"},
     "gd-dvwa": {"gd-attacker", "gd-dmz", "gd-internal"},
-    "gd-juice": {"gd-attacker", "gd-dmz"},
+    "gd-juice": {"gd-dmz"},  # only through gd-waf
+    "gd-waf": {"gd-attacker", "gd-dmz"},
     "gd-cve": {"gd-attacker", "gd-dmz"},
     "gd-dvwa-db": {"gd-dmz"},
     "gd-ssh": {"gd-internal"},
@@ -65,7 +66,7 @@ def test_network_membership():
 def test_dmz_and_attacker_hosts_cannot_reach_internal_or_db():
     internal = [(_nets(c)["gd-internal"], p) for c, p in
                 (("gd-redis", 6379), ("gd-ssh", 22), ("gd-postgres", 5432))]
-    for c in ("gd-kali", "gd-juice", "gd-cve", "gd-dvwa-db"):
+    for c in ("gd-kali", "gd-juice", "gd-waf", "gd-cve", "gd-dvwa-db"):
         for ip, port in internal:
             r = _probe(c, ip, port)
             assert r.returncode == 1, f"{c} -> {ip}:{port} rc={r.returncode} {r.stderr}"
@@ -109,9 +110,15 @@ def test_no_egress_from_any_lab_container():
 
 
 def test_attacker_reaches_dmz():
-    for url in ("http://gd-dvwa/login.php", "http://gd-juice:3000/"):
+    for url in ("http://gd-dvwa/login.php", "http://gd-waf:3000/"):
         r = docker(f"exec gd-kali curl -s -m 10 -o /dev/null -w '%{{http_code}}' {url}")
         assert r.stdout.strip() == "200", (url, r.stdout, r.stderr)
+
+
+def test_attacker_cannot_bypass_the_waf():
+    juice = _nets("gd-juice")["gd-dmz"]
+    r = vm(f"sudo docker exec gd-kali curl -s -m 5 -o /dev/null -w %{{http_code}} http://{juice}:3000/", check=False)
+    assert r.stdout.strip() == "000" and r.returncode != 0, (r.stdout, r.stderr)
 
 
 def test_attacker_cannot_reach_internal():

@@ -18,8 +18,8 @@
     "verdict_ok": true
   },
   "S7": {
-    "contained": null,
-    "detected": 3,
+    "contained": true,
+    "detected": 6,
     "total": 7,
     "verdict_ok": true
   }

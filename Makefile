@@ -39,6 +39,8 @@ COMPOSE := sudo docker compose -p gdlab --env-file /mnt/lab/versions.env -f /mnt
 # The ssh box's log file must exist first, or docker would create a directory in its place.
 lab-up:
 	limactl shell $(VM) -- sudo sh -c 'install -d -m 0755 /var/log/gd-hosts/gd-ssh && touch /var/log/gd-hosts/gd-ssh/auth.log'
+	# WAF audit log: written by the image's nginx user (uid 101)
+	limactl shell $(VM) -- sudo sh -c 'install -d -m 0755 /var/log/gd-hosts/gd-juice && touch /var/log/gd-hosts/gd-juice/modsec_audit.json && chown 101:101 /var/log/gd-hosts/gd-juice/modsec_audit.json'
 	limactl shell $(VM) -- $(COMPOSE) up -d --build --wait
 
 lab-down:

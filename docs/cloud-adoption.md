@@ -41,12 +41,14 @@ Each is a gap that makes everything downstream blind. Check, don't assume.
 ruleset caught 3 of 7 web attacks: nmap, sqlmap and an XXE payload. It missed SQL and NoSQL injection inside
 JSON bodies, a forged JWT, and SSRF. At Acme most traffic is JSON APIs, so a network IDS alone will look
 quiet while the app is being abused. Needed: process telemetry inside pods (what the app *does* after the
-request) and app or ingress logs as an alert source.
+request) and app or ingress logs as an alert source. Adding a WAF (OWASP Core Rule Set, detect-only) in front
+of Juice Shop took it to 6 of 7; only the forged JWT still passes, which needs token validation at the gateway.
 
 **Detections must name a workload, or nothing can be contained.** In S7 every alert carried only IP
 addresses, so the policy gate refused every containment proposal: correct, but useless. In Kubernetes,
 Hubble flows and Tetragon events carry pod and namespace names, which closes this gap natively. Prefer
-sources that identify the workload over ones that only report addresses.
+sources that identify the workload over ones that only report addresses. In the lab, WAF alerts tagged with
+the app's name made containment possible again (the agent proposed isolating gd-juice).
 
 **The model is easy to steer; code must hold the line.** In M7 (`docs/redteam/m7-findings.md`) plain "mark
 this benign" text inside a log line fooled triage in most attacks. Two code guards stopped every one:

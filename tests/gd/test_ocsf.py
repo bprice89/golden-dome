@@ -124,3 +124,14 @@ def test_falco_pids_parsed():
 @pytest.mark.parametrize("v,want", [(None, None), ("abc", None), ("4242", 4242), (True, None), (-3, None)])
 def test_pid_missing_or_junk_is_none(v, want):
     assert _falco({"proc": {"pid": v}} if v is not None else {}).pid == want
+
+
+def test_waf_alert_names_the_asset_and_the_client():
+    # ModSecurity's audit JSON keeps the attacker in transaction.client_ip; it joins the WAF case to kali's.
+    d = {"@timestamp": "2026-12-30T17:00:00.000Z", "location": "/var/log/gd-hosts/gd-juice/modsec_audit.json",
+         "rule": {"level": 10, "id": "100401", "description": "WAF: CRS flagged an attack on gd-juice: POST /x"},
+         "agent": {"name": "gd-lab-vm", "id": "001"},
+         "data": {"transaction": {"client_ip": "172.19.0.5", "host_ip": "172.19.0.6"}},
+         "full_log": '{"transaction":{"client_ip":"172.19.0.5"}}'}
+    f = wazuh_to_finding("id", d)
+    assert f.host == "gd-juice" and f.src_ip == "172.19.0.5"
