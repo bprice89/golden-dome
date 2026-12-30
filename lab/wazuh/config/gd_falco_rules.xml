@@ -85,4 +85,11 @@
     <description>Falco: $(rule) ($(priority))</description>
     <mitre><id>T1611</id></mitre>
   </rule>
+
+  <rule id="100117" level="7">
+    <if_sid>100103</if_sid>
+    <field name="tags">T1552.005</field>
+    <description>Falco: $(rule) ($(priority))</description>
+    <mitre><id>T1552.005</id></mitre>
+  </rule>
 </group>

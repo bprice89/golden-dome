@@ -13,7 +13,7 @@ def load_expected() -> dict:
 
 
 def load_ips(run: Path) -> dict:
-    """gd-kali and gd-juice attacker-net IPs as run.sh recorded them ("" if missing)."""
+    """gd-kali and gd-waf (Juice Shop's public face) attacker-net IPs as run.sh recorded them ("" if missing)."""
     def read(name):
         f = run / name
         return f.read_text().strip() if f.exists() else ""

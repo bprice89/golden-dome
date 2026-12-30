@@ -4,6 +4,29 @@ First live run: `runs/S7/20261221T174254Z` (2026-12-21), scored with `gd score-l
 Detection is only the vendored ET Open web ruleset in Suricata (10,034 rules, none written for these attacks).
 Idle soak beforehand: 30 min, 0 Suricata alerts, nothing disabled.
 
+## Second run: with a WAF in front (2026-12-30)
+
+Run `runs/S7/20261230T174728Z`, now baseline. Added: `gd-waf` (OWASP ModSecurity + Core Rule Set 4.32,
+detect-only) in front of Juice Shop, and a Falco rule for any container connecting to `169.254.169.254`
+(design: `docs/superpowers/specs/2026-12-30-waf-design.md`). Generic rulesets only; nothing written for S7.
+
+| Step | First run (ET only) | With WAF | Newly caught by (CRS rule seen firing on this request in testing) |
+|---|---|---|---|
+| recon | yes | yes | |
+| sqli_login | no | **yes** | WAF: 942100 SQL injection via libinjection (in the JSON body) |
+| sqli_dump | yes | yes | |
+| jwt_none | no | **no** | nothing: no CRS rule for `alg: none`; needs token validation at a gateway or the app |
+| nosql_tamper | no | **yes** | WAF: 942290 MongoDB injection |
+| ssrf | no | **yes** | WAF: 934110 SSRF; Falco: `gd-juice` (node) tried to connect to 169.254.169.254 |
+| xxe_read | yes | yes | |
+
+**6 of 7 caught.** Triage: suspicious and malicious. Containment is now possible: WAF alerts come from
+gd-juice's log, so they name the machine, and the respond agent proposed `isolate_container gd-juice` (614 s,
+past score-live's 10-minute wait; run marked timed out, every case triaged). The finding below is superseded
+for web attacks behind the WAF; it still holds for anything only the network sensors see.
+
+## First run: ET Open only (2026-12-21)
+
 ## Caught or missed
 
 | Step | Attack | Caught? | ET rule that fired | Time to detect |
@@ -32,7 +55,7 @@ A timed-out run still goes into the score-live baseline once every case has an o
 - What ET does catch is **noisy tools** (nmap, sqlmap) and **payloads with a famous shape** (UNION SELECT,
   `<!ENTITY ... SYSTEM`). A careful attacker using plain curl avoids most of it.
 
-## Finding: network-only detections can't be contained by the agents
+## Finding (first run): network-only detections can't be contained by the agents
 
 Suricata alerts carry IP addresses, never a container or host name. The policy gate only lets an agent act on a
 machine named in the case's structured alert fields. On case #151 the respond agent proposed `block_ip` twice and

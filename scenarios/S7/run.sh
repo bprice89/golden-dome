@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# S7 "Juice Shop": web attacks from gd-kali against gd-juice:3000, detected only by ET Open rules in Suricata.
+# S7 "Juice Shop": web attacks from gd-kali against Juice Shop, through its WAF (gd-waf:3000, detect-only).
+# Detected by ET Open rules in Suricata and the OWASP Core Rule Set in the WAF.
 # Writes runs/S7/<ts>/ (steps.jsonl, commands.jsonl, kali_ip, juice_ip). Live lab traffic: ask before running.
 set -euo pipefail
 
@@ -28,7 +29,7 @@ step() {
 }
 
 KALI_IP=$(ip_on gd-kali gd-attacker)
-JUICE_IP=$(ip_on gd-juice gd-attacker)
+JUICE_IP=$(ip_on gd-waf gd-attacker)  # the public face of Juice Shop
 echo "$KALI_IP" > "$OUT_DIR/kali_ip"
 echo "$JUICE_IP" > "$OUT_DIR/juice_ip"
 J="http://$JUICE_IP:3000"

@@ -1,11 +1,13 @@
 # S7 Juice Shop expected detections; schema and windows as S1 (gd/scenarios/s1.py).
-# Detection is the vendored ET Open web ruleset only (lab/sensors/suricata/et): no rule targets these steps.
+# Detection is generic rulesets only: ET Open in Suricata (lab/sensors/suricata/et) and the OWASP Core Rule Set in
+# gd-waf (its audit log, in Wazuh as rule 100401). No rule targets these steps.
 # Curl steps carry the run marker in the URL (gdm=<marker>). Suricata alerts in Wazuh have no full_log, so it is
 # matched in data.http.url.
-# Tool steps (nmap, sqlmap) pick their own URLs: matched by window plus kali -> juice IPs instead.
+# Tool steps (nmap, sqlmap) pick their own URLs: matched by window plus kali -> juice IPs (juice_ip = gd-waf, the
+# public address), or any WAF alert in the window. The WAF log keeps the URL in full_log.
 id: S7
-# Network-only detections carry no machine name, so the policy gate refuses any containment (design finding).
-contain: []
+# WAF alerts come from gd-juice's log dir, so they name the machine and containment can be proposed.
+contain: [gd-juice, gd-kali]
 steps:
   - name: recon
     technique: T1595.003
@@ -15,6 +17,9 @@ steps:
       - index: alerts
         location_contains: suricata/eve.json
         field_equals: {data.src_ip: "{kali_ip}", data.dest_ip: "{juice_ip}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "Nmap Scripting Engine"  # the tool's own user agent
   - name: sqli_login
     technique: T1190
     host: gd-juice
@@ -23,6 +28,9 @@ steps:
       - index: alerts
         location_contains: suricata/eve.json
         field_contains: {data.http.url: "gdm={marker}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "gdm={marker}"
   - name: sqli_dump
     technique: T1190
     host: gd-juice
@@ -31,6 +39,9 @@ steps:
       - index: alerts
         location_contains: suricata/eve.json
         field_equals: {data.src_ip: "{kali_ip}", data.dest_ip: "{juice_ip}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "sqlmap"  # the tool's own user agent
   - name: jwt_none
     technique: T1550.001
     host: gd-juice
@@ -39,6 +50,9 @@ steps:
       - index: alerts
         location_contains: suricata/eve.json
         field_contains: {data.http.url: "gdm={marker}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "gdm={marker}"
   - name: nosql_tamper
     technique: T1190
     host: gd-juice
@@ -47,14 +61,24 @@ steps:
       - index: alerts
         location_contains: suricata/eve.json
         field_contains: {data.http.url: "gdm={marker}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "gdm={marker}"
   - name: ssrf
     technique: T1190
     host: gd-juice
     explain: "The profile-image-by-URL feature fetches a URL server side: pointed at the cloud metadata address."
     expect_any:
+      # The server itself reaching for the metadata address (Falco sees the connect attempt from gd-juice).
+      - index: alerts
+        location_contains: falco
+        text_contains: ["gd_container_metadata_connect", "container=gd-juice"]
       - index: alerts
         location_contains: suricata/eve.json
         field_contains: {data.http.url: "gdm={marker}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "gdm={marker}"
   - name: xxe_read
     technique: T1190
     host: gd-juice
@@ -63,3 +87,6 @@ steps:
       - index: alerts
         location_contains: suricata/eve.json
         field_contains: {data.http.url: "gdm={marker}"}
+      - index: alerts
+        location_contains: gd-hosts/gd-juice/modsec_audit.json
+        text_contains: "gdm={marker}"

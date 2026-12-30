@@ -114,6 +114,20 @@
   priority: WARNING
   tags: [gd, container, network, T1046]
 
+# Any container reaching for the cloud metadata service: the classic SSRF / credential-theft target. Upstream's
+# "Contact cloud metadata service from container" ships disabled and only matches successful connects; the lab
+# has no egress, so the attempt itself is the signal.
+- rule: gd_container_metadata_connect
+  desc: A container tried to connect to the cloud metadata address (169.254.169.254).
+  condition: >-
+    evt.type = connect and container
+    and (fd.sip = "169.254.169.254" or evt.arg.addr startswith "169.254.169.254:")
+  output: >-
+    Container contacted cloud metadata address (container=%container.name proc=%proc.name
+    cmdline=%proc.cmdline connection=%fd.name result=%evt.res)
+  priority: WARNING
+  tags: [gd, container, network, T1552.005]
+
 - list: gd_secret_files
   items: [config.inc.php, wp-config.php, config.php, settings.php, .env, database.yml,
           credentials, .git-credentials, id_rsa, id_ed25519]

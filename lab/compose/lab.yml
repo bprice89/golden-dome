@@ -52,6 +52,19 @@ services:
     # Re-enables the challenges Juice Shop switches off in Docker (XXE, SSTI, RCE) for the S7 attack chain.
     environment:
       NODE_CONFIG: '{"challenges":{"safetyMode":"disabled"}}'
+    networks: [dmz]  # public traffic only through gd-waf
+  # WAF in front of Juice Shop: OWASP Core Rule Set, detect-only so attacks still land and S7 scores detection.
+  # Its audit log goes to the dir that names the asset (gd/ocsf.py _HOST_LOG), so alerts carry gd-juice.
+  waf:
+    image: ${WAF_IMAGE}
+    container_name: gd-waf
+    environment:
+      BACKEND: http://gd-juice:3000
+      PORT: "3000"
+      MODSEC_RULE_ENGINE: DetectionOnly
+      MODSEC_AUDIT_LOG: /var/log/gd/modsec_audit.json
+    volumes: ["/var/log/gd-hosts/gd-juice/modsec_audit.json:/var/log/gd/modsec_audit.json"]
+    depends_on: [juice]
     networks: [attacker, dmz]
   cve:
     image: ${CVE_IMAGE}

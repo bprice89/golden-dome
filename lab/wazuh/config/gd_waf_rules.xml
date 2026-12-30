@@ -1,0 +1,16 @@
+<!-- WAF (ModSecurity + OWASP CRS) audit log for Juice Shop. CRS scores each request; rule 949110 is its verdict
+     that the inbound anomaly score crossed the threshold, i.e. "this request is an attack". Detect-only mode. -->
+<group name="web,waf,modsecurity,">
+  <rule id="100400" level="0">
+    <decoded_as>json</decoded_as>
+    <location>/var/log/gd-hosts/gd-juice/modsec_audit.json</location>
+    <description>WAF audit event</description>
+  </rule>
+
+  <rule id="100401" level="10">
+    <if_sid>100400</if_sid>
+    <regex type="pcre2">"ruleId":"949110"</regex>
+    <description>WAF: CRS flagged an attack on gd-juice: $(transaction.request.method) $(transaction.request.uri)</description>
+    <mitre><id>T1190</id></mitre>
+  </rule>
+</group>
