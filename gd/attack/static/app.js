@@ -71,7 +71,8 @@ function renderInject(st, running) {
   const inj = state.sel === INJECT;
   $("inject").hidden = !inj;
   $("chain").hidden = inj;
-  $("hold").closest("label").hidden = inj;
+  const sc = state.scenarios.find((s) => s.id === state.sel);
+  $("hold").closest("label").hidden = inj || !(sc && sc.holds);  // only scenarios that can pause (S1)
   if (!inj) return;
   $("chain-title").textContent = "Inject a custom payload";
   const n = [...$("payload").value].length;  // code points, as the server counts
@@ -153,7 +154,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       return;
     }
     const sc = state.scenarios.find((s) => s.id === id);
-    const hold = $("hold").checked && sc && sc.steps.length ? { hold_after: sc.steps[0].name } : undefined;
+    const hold = $("hold").checked && sc && sc.holds && sc.steps.length ? { hold_after: sc.steps[0].name } : undefined;
     try {
       await api("POST", `/api/run/${encodeURIComponent(id)}`, hold);
       say(hold ? `${id} launched; it will hold after step 1. Approve containment in mission control, then CONTINUE.`
