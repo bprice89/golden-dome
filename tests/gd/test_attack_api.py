@@ -451,3 +451,11 @@ def test_failed_or_stopped_draft_is_not_ready(inject, monkeypatch):
     _wait_done(c)
     _fake_recording(seen[0], "x")  # e.g. left behind by a crash after the write
     assert c.get("/api/status").json()["draft_ready"] is False
+
+
+def test_hidden_beats_display_rules():
+    # .inject/.hold/.save set display, which overrides the browser's [hidden] style: the INJECT panel showed on S1.
+    import re
+    from gd.attack.app import STATIC
+    css = (STATIC / "style.css").read_text()
+    assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}", css)

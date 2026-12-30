@@ -13,6 +13,7 @@ body {
 }
 body::before { content: ""; position: fixed; inset: 0; pointer-events: none;
   background: repeating-linear-gradient(0deg, rgba(255, 107, 129, .025) 0 1px, transparent 1px 3px); }
+[hidden] { display: none !important; }  /* class display rules (.inject, .hold, .save) would override it */
 .top { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .brand { font-weight: 800; letter-spacing: .22em; font-size: 14px; color: #fff; display: flex; gap: 10px; align-items: center; }
 .brand em { font-style: normal; color: var(--red); text-shadow: 0 0 10px rgba(255, 64, 96, .8); }
