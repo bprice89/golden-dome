@@ -27,10 +27,12 @@ def test_healthcheck_has_no_quotes():
 
 
 def test_exemption_is_exactly_this():
-    # Whole condition pinned, so it can't be widened with an `or`. Image, not container.name: Falco keeps
-    # compose's temporary "<id>_gd-laptop" name after a recreate. Exepath: dash only, not any file named sh.
+    # Whole condition pinned, so it can't be widened. Image or name: Falco sometimes reports a blank image
+    # for locally built images, and keeps compose's temporary "<id>_gd-laptop" name after a recreate.
+    # Exepath: dash only, not any file named sh.
     cond = " ".join(_rules()["gd_laptop_healthcheck"]["condition"].split())
-    assert cond == ("(container.image.repository = gdlaptop-laptop"
+    assert cond == ("((container.image.repository = gdlaptop-laptop or container.name = gd-laptop"
+                    " or container.name endswith _gd-laptop)"
                     " and proc.exepath in (/bin/sh, /usr/bin/sh, /bin/dash, /usr/bin/dash)"
                     f' and proc.cmdline = "sh -c {_health_cmd()}")')
 

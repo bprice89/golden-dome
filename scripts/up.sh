@@ -28,7 +28,7 @@ say "Lab VM";        make -s vm-up
 say "Lab targets";   make -s lab-up
 say "Wazuh";         make -s wazuh-up
 say "Executor";      make -s executor-up
-say "S5 box";        make -s box-up
+say "S5 box";        make -s box-up || echo "WARN: S5 box failed to start; S5 scenario unavailable (demo does not need it)"
 say "S6 laptop";     make -s laptop-up
 
 # Long-running apps in the background, logs in runs/apps/. Skipped if already running.
